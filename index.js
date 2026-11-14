@@ -1,3 +1,4 @@
+const {validLeadRef, attributionMetadata, rememberPaidReferral} = require('./orientation-attribution');
 const express = require('express');
 const cors = require('cors');
 const Stripe = require('stripe');
@@ -334,7 +335,8 @@ async function createCheckoutSession(req, res) {
       billing_address_collection: 'required',
       locale: 'fr',
       // Métadonnées pour que Stripe affiche "achzodcoaching" au lieu du nom personnel
-      metadata: buildCheckoutMetadata(cart),
+      metadata: {...buildCheckoutMetadata(cart), ...attributionMetadata(req.body)},
+      payment_intent_data: {metadata: attributionMetadata(req.body)},
       // Note: Ne pas définir receipt_email = pas de reçu Stripe automatique
       // Les reçus Stripe doivent être désactivés dans le dashboard Stripe
     };
@@ -411,7 +413,8 @@ async function createKlarnaSession(req, res) {
       billing_address_collection: 'required',
       locale: 'fr',
       // Métadonnées pour que Stripe affiche "achzodcoaching" au lieu du nom personnel
-      metadata: buildCheckoutMetadata(cart),
+      metadata: {...buildCheckoutMetadata(cart), ...attributionMetadata(req.body)},
+      payment_intent_data: {metadata: attributionMetadata(req.body)},
       // Note: Ne pas définir receipt_email = pas de reçu Stripe automatique
       // Les reçus Stripe doivent être désactivés dans le dashboard Stripe
     };
@@ -525,9 +528,10 @@ app.post(['/checkout-paypal', '/create-paypal-order'], checkoutRateLimit, async 
       returnUrl: returnUrl.toString(),
       cancelUrl: urls.cancelUrl,
       orderReference,
+      leadRef: validLeadRef(req.body.lead_ref),
       headers: { 'PayPal-Request-Id': orderReference },
     });
-    await rememberPendingPayPalOrder(order.id, buildPendingPayPalOrder(cart, email));
+    await rememberPendingPayPalOrder(order.id, {...buildPendingPayPalOrder(cart, email), lead_ref: validLeadRef(req.body.lead_ref)});
     return res.json({ url: approvalUrl, orderId: order.id });
   } catch (error) {
     console.error('Erreur PayPal create-order:', error);
@@ -1169,6 +1173,11 @@ async function fulfillPaidCheckout(stripe, sessionId, paymentMethod, options = {
     if (ebookData) ebooks.push(ebookData);
   }
 
+  await rememberPaidReferral(store, {lead_ref: session.metadata?.orientation_lead_ref,
+    order_id: session.id, provider: paymentMethod==='Klarna'?'stripe_fr':'stripe_ae', paid:true,
+    coaching: productNames.some(isCoachingProduct), customer_email:customerEmail, amount_cents:session.amount_total,
+    paid_at:new Date().toISOString()});
+
   const adminResult = await deliverClaimedSideEffect({
     store,
     identity,
@@ -1260,6 +1269,10 @@ async function fulfillWebflowPaymentIntent(stripe, paymentIntentId, paymentMetho
   const sendAdmin = options.sendOrderNotification || sendOrderNotification;
   const notifyApex = options.notifyApexLabsCoachingBuyer || notifyApexLabsCoachingBuyer;
   const now = options.now || (() => new Date());
+
+  await rememberPaidReferral(store, {customer_email:customerEmail, order_id:paymentIntent.id,
+    provider:'stripe_ae_webflow', paid:true, coaching:productNames.some(isCoachingProduct),
+    amount_cents:paymentIntent.amount_received||paymentIntent.amount, paid_at:new Date().toISOString()});
 
   const adminResult = await deliverClaimedSideEffect({
     store,
@@ -1359,6 +1372,10 @@ async function fulfillCapturedPayPalOrder(order, options = {}) {
       orderId: summary.identity,
     }))
     .filter(Boolean);
+
+  await rememberPaidReferral(store, {lead_ref: order.purchase_units?.[0]?.custom_id || options.fallbackOrder?.lead_ref,
+    order_id:order.id, provider:'paypal', paid:true, coaching:summary.productNames.some(isCoachingProduct), customer_email:summary.customerEmail,
+    amount_cents:Math.round(Number(summary.totalAmount)*100), paid_at:order.update_time||new Date().toISOString()});
 
   const adminResult = await deliverClaimedSideEffect({
     store,
@@ -1495,6 +1512,16 @@ function registerStripeWebhook(path, stripe, secretName, paymentMethod) {
 
 registerStripeWebhook('/webhook', stripeUAE, 'STRIPE_WEBHOOK_SECRET', 'Stripe');
 registerStripeWebhook('/webhook-klarna', stripeFR, 'STRIPE_WEBHOOK_SECRET_FR', 'Klarna');
+
+
+app.post('/orientation/paid', async (req,res)=>{
+ const expected=process.env.ORIENTATION_ATTRIBUTION_KEY, got=String(req.get('x-orientation-key')||'');
+ if(!expected||got.length!==expected.length||!timingSafeEqual(Buffer.from(got),Buffer.from(expected)))return res.status(401).json({error:'Unauthorized'});
+ const ids=req.body?.public_ids; const hashes=req.body?.email_hashes||[];
+ if(!Array.isArray(ids)||ids.length>500||!ids.every(x=>/^OR[A-Z0-9]{3,24}$/.test(x))||!Array.isArray(hashes)||hashes.length>500||!hashes.every(x=>/^[a-f0-9]{64}$/.test(x)))return res.status(400).json({error:'Invalid IDs'});
+ try{const store=getDefaultFulfillmentStore();const records=[];for(const id of new Set(ids)){const r=await store.getJson({key:'orientation_paid:'+id});if(r)records.push(r)}for(const hash of new Set(hashes)){const r=await store.getJson({key:'orientation_identity_paid:'+hash});if(r)records.push(r)}res.set('Cache-Control','no-store').json({records});}
+ catch(e){res.status(503).json({error:'Attribution temporarily unavailable'})}
+});
 
 // Route pour récupérer les données complètes de la commande depuis la page de confirmation
 app.get('/order-data', async (req, res) => {

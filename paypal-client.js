@@ -88,7 +88,7 @@ function buildPayPalOrderPayload(cart, options = {}) {
   return {
     intent: 'CAPTURE',
     purchase_units: [{
-      custom_id: String(options.orderReference || '').slice(0, 127) || undefined,
+      custom_id: String(options.leadRef || options.orderReference || '').slice(0, 127) || undefined,
       description: 'Commande AchzodCoaching',
       amount: {
         currency_code: 'EUR',

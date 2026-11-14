@@ -1,0 +1,10 @@
+'use strict';
+const assert=require('node:assert/strict');const {createHmac}=require('node:crypto');
+const {validLeadRef,attributionMetadata,rememberPaidReferral}=require('./orientation-attribution');
+const env={ORIENTATION_ATTRIBUTION_KEY:'unit-only-secret'};const payload='OR40708QA.'+(Math.floor(Date.now()/1000)+86400);
+const token=payload+'.'+createHmac('sha256',env.ORIENTATION_ATTRIBUTION_KEY).update('lead-handoff-v1:'+payload).digest('hex').slice(0,32);
+assert.equal(validLeadRef(token,env),token);assert.equal(validLeadRef(token+'x',env),'');assert.equal(validLeadRef(token,{}),'');assert.equal(validLeadRef('OR40708QA.1000000000.'+'a'.repeat(32),env),'');assert.deepEqual(attributionMetadata({lead_ref:token},env),{orientation_lead_ref:token,orientation_source:'whatsapp_coaching'});
+(async()=>{const values=new Map();const store={async setJson(x){values.set(x.key,x.value)},async getJson({key}){return values.get(key)}};
+for(const provider of ['stripe_ae','stripe_fr','paypal']){const data={lead_ref:token,paid:true,coaching:true,order_id:'qa-'+provider,provider,amount_cents:54900,paid_at:new Date().toISOString()};assert.equal((await rememberPaidReferral(store,data,env)).status,'stored');assert.equal(values.get('orientation_paid:OR40708QA').provider,provider);assert.equal((await rememberPaidReferral(store,{...data,paid:false},env)).status,'not_attributed');assert.equal((await rememberPaidReferral(store,{...data,coaching:false},env)).status,'not_attributed');}
+const identity={paid:true,coaching:true,customer_email:'Exact@Example.com',order_id:'pi_native',provider:'stripe_ae_webflow',amount_cents:54900,paid_at:new Date().toISOString()};assert.equal((await rememberPaidReferral(store,identity,env)).status,'identity_stored_not_source_attributed');assert.equal([...values.values()].filter(x=>x.order_id==='pi_native').length,1);assert.equal([...values.values()].find(x=>x.order_id==='pi_native').lead_ref,undefined);
+console.log('PASS signed attribution: tampering, expiry, 3 providers, unpaid and non-coaching exclusions');})().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,6 +1,20 @@
 (function () {
   'use strict';
 
+
+  // Attribution opaque uniquement : aucun email/téléphone dans le stockage navigateur.
+  function orientationLeadRef(){
+    try {
+      var incoming=new URLSearchParams(window.location.search||'').get('lead_ref');
+      var pattern=/^OR[A-Z0-9]{3,24}\.\d{10}\.[a-f0-9]{32}$/;
+      if(incoming&&pattern.test(incoming))sessionStorage.setItem('orientation_lead_ref',incoming);
+      var ref=incoming||sessionStorage.getItem('orientation_lead_ref')||'';
+      if(!pattern.test(ref)||Number(ref.split('.')[1])*1000<=Date.now())return '';
+      return ref;
+    } catch(_){return ''}
+  }
+  orientationLeadRef();
+
   var API_URL = 'https://achzod-klarna-checkout.onrender.com/checkout-klarna';
   var PAYPAL_API_URL = 'https://achzod-klarna-checkout.onrender.com/checkout-paypal';
   var PAYPAL_CONFIG_URL = 'https://achzod-klarna-checkout.onrender.com/paypal/config';
@@ -252,7 +266,7 @@
       var response = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Checkout-Attempt': attemptId },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(Object.assign({},payload,{lead_ref:orientationLeadRef()})),
       });
       var data = await response.json().catch(function () { return {}; });
       if (!response.ok || !data.url) throw new Error(data.error || 'Le paiement ne répond pas');
@@ -328,7 +342,7 @@
       var response = await fetch(PAYPAL_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Checkout-Attempt': attemptId },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(Object.assign({},payload,{lead_ref:orientationLeadRef()})),
       });
       var data = await response.json().catch(function () { return {}; });
       if (!response.ok || !data.url) throw new Error(data.error || 'Le paiement PayPal ne répond pas');
@@ -379,7 +393,7 @@
     if (data.email) lines.push('Email : ' + data.email);
     if (data.phone) lines.push('Tel : ' + data.phone);
     if (data.details) lines.push('Contexte : ' + data.details);
-    lines.push('', 'Tu peux me dire si je dois partir sur coaching, APEXLABS ou les deux ?');
+    lines.push('', 'Je veux rejoindre ton coaching et choisir le niveau de suivi adapté à mon objectif.');
     return lines.join('\n');
   }
 

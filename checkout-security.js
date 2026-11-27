@@ -106,10 +106,16 @@ const DEFAULT_PROMOTION_RULES = Object.freeze({
   DISCOVERY20: Object.freeze({ code: 'DISCOVERY20', percentOff: 20, appliesTo: 'coaching-8-12' }),
   FAQ50: Object.freeze({ code: 'FAQ50', percentOff: 50, appliesTo: 'ebooks' }),
   ZOD20: Object.freeze({ code: 'ZOD20', percentOff: 20 }),
+  // Black Friday 2026 : -30 % sur coachings et ebooks, jusqu'au dimanche 29/11 minuit (Paris).
+  BF30: Object.freeze({ code: 'BF30', percentOff: 30, validUntil: '2026-11-29T22:59:59Z' }),
 });
 
-function getPromotionRules(overrides = {}) {
-  const normalized = { ...DEFAULT_PROMOTION_RULES };
+function getPromotionRules(overrides = {}, now = Date.now()) {
+  const normalized = {};
+  for (const [key, rule] of Object.entries(DEFAULT_PROMOTION_RULES)) {
+    if (rule.validUntil && Date.parse(rule.validUntil) < now) continue;
+    normalized[key] = rule;
+  }
   for (const [key, rule] of Object.entries(overrides || {})) {
     const code = normalizePromotionCode(rule?.code || key);
     if (!code) continue;

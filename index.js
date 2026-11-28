@@ -1300,8 +1300,28 @@ async function fulfillWebflowPaymentIntent(stripe, paymentIntentId, paymentMetho
     now,
   });
 
+  // Ebooks achetés via Stripe Webflow natif : Webflow ne livre plus le fichier
+  // (« docContent not found in DB »), on envoie le lien signé nous-mêmes.
+  const ebooks = [];
+  for (const name of productNames) {
+    const ebookData = findEbookLink(name, { customerEmail, orderId: identity });
+    if (ebookData && !ebooks.some((e) => e.slug === ebookData.slug)) ebooks.push(ebookData);
+  }
+  const sendEbooks = options.sendEbookEmail || sendEbookEmail;
+  const ebookResult = ebooks.length
+    ? await deliverClaimedSideEffect({
+      store,
+      identity,
+      effect: 'ebook_email',
+      send: () => sendEbooks(customerEmail, customerName, ebooks, totalAmount),
+      failureMessage: 'Email ebook Webflow non envoyé',
+      now,
+    })
+    : { delivered: true, skipped: true };
+
   return {
-    delivered: Boolean(adminResult.delivered),
+    delivered: Boolean(adminResult.delivered && ebookResult.delivered),
+    ebookEmail: ebookResult,
     webflowOrderId: paymentIntent.metadata['WF Order Id'],
     adminNotification: adminResult,
     apexLabsCoachingSync,

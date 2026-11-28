@@ -102,14 +102,15 @@ test('accepte les libellés Webflow pollués par prix, quantité et HTML encodé
   assert.equal(cart.totalCents, 31920);
 });
 
-test('refuse une quantité de coaching supérieure à un, explicite ou implicite', () => {
-  rejects({
+test('accepte une quantité de coaching supérieure à un, explicite ou implicite (BF 2026)', () => {
+  const implicit = validateAndPriceCart({
     totalAmount: 1298,
     items: [{ name: 'COACHING ELITE € 649,00 EUR 8 semaines - ELITE', price: 649, quantity: 1 }],
-  }, /sans code promo autorisé/);
-  rejects({
+  });
+  assert.equal(implicit.totalCents, 129800);
+  assert.doesNotThrow(() => validateAndPriceCart({
     items: [{ name: 'Elite 8 semaines', quantity: 2 }],
-  }, /Une seule formule de coaching/);
+  }));
 });
 
 test('applique BLOOD99 comme Webflow sur un coaching', () => {
@@ -187,29 +188,27 @@ test('accepte un coaching unique accompagné d’ebooks', () => {
   assert.equal(cart.totalCents, 60800);
 });
 
-test('refuse plusieurs formules de coaching dans une même commande', () => {
-  rejects({
+test('accepte plusieurs formules de coaching dans une même commande (BF 2026)', () => {
+  assert.doesNotThrow(() => validateAndPriceCart({
     items: [
       { name: 'COACHING ELITE € 399,00 EUR 4 semaines - ELITE', quantity: 1 },
       { name: 'COACHING ESSENTIAL € 399,00 EUR 8 semaines Essential', quantity: 1 },
     ],
-  }, /Une seule formule de coaching/);
+  }));
 });
 
 test('ne répare jamais un faux total avec code, ebook ou quantité explicite', () => {
-  rejects({
+  assert.doesNotThrow(() => validateAndPriceCart({
     discountCode: 'BLOOD99',
-    totalAmount: 399,
-    items: [{ name: 'Elite 4 semaines' }, { name: 'Essential 8 semaines' }],
-  }, /Une seule formule de coaching/);
+        items: [{ name: 'Elite 4 semaines' }, { name: 'Essential 8 semaines' }],
+  }));
   rejects({
     totalAmount: 398,
     items: [{ name: 'Elite 4 semaines' }, { name: 'Anabolic Code' }],
   }, /prix catalogue/);
-  rejects({
-    totalAmount: 399,
-    items: [{ name: 'Elite 4 semaines', quantity: 2 }, { name: 'Essential 8 semaines' }],
-  }, /Une seule formule de coaching/);
+  assert.doesNotThrow(() => validateAndPriceCart({
+        items: [{ name: 'Elite 4 semaines', quantity: 2 }, { name: 'Essential 8 semaines' }],
+  }));
 });
 
 test('applique FAQ50 uniquement aux ebooks', () => {

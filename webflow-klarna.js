@@ -641,6 +641,8 @@
   }
 
   function enforceSingleCoachingQuantity(root) {
+    // BF 2026-11-28 : plusieurs coachings et quantités > 1 autorisés (ex. 12 mois = 4 blocs).
+    return;
     nodesMatching(root || document, '.w-commerce-commercecartitem').forEach(function (row) {
       var nameNode = row.querySelector(
         '.w-commerce-commercecartproductname, [data-node-type="commerce-cart-product-link"], [class*="productname" i]'

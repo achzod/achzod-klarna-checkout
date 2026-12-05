@@ -106,6 +106,7 @@ const DEFAULT_PROMOTION_RULES = Object.freeze({
   DISCOVERY20: Object.freeze({ code: 'DISCOVERY20', percentOff: 20, appliesTo: 'coaching-8-12' }),
   FAQ50: Object.freeze({ code: 'FAQ50', percentOff: 50, appliesTo: 'ebooks' }),
   ZOD20: Object.freeze({ code: 'ZOD20', percentOff: 20 }),
+  BARIS30: Object.freeze({ code: 'BARIS30', percentOff: 30, appliesTo: 'coaching' }),
   // Black Friday 2026 : -30 % sur coachings et ebooks, jusqu'au dimanche 29/11 minuit (Paris).
   BF30: Object.freeze({ code: 'BF30', percentOff: 30, validUntil: '2026-11-29T22:59:59Z' }),
 });

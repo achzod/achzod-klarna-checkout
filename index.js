@@ -9,6 +9,7 @@ const { once } = require('node:events');
 const { createHash, randomUUID, timingSafeEqual } = require('node:crypto');
 const fetch = require('node-fetch');
 const { MemoryFulfillmentStore, RedisFulfillmentStore } = require('./fulfillment-store');
+const { queueBuyerToMyEmails } = require('./my-emails-sync');
 const { CheckoutValidationError, PRODUCTS, PROMOTIONS, buildLineItems, resolveProduct } = require('./checkout-security');
 const {
   capturePayPalOrder,
@@ -1173,6 +1174,14 @@ async function fulfillPaidCheckout(stripe, sessionId, paymentMethod, options = {
     if (ebookData) ebooks.push(ebookData);
   }
 
+  // Acheteur payé → SendPulse « My emails » (fire-and-forget, jamais bloquant).
+  (options.queueBuyerToMyEmails || queueBuyerToMyEmails)({
+    email: customerEmail,
+    name: customerName,
+    productNames,
+    channel: paymentMethod === 'Klarna' ? 'klarna' : 'stripe',
+  });
+
   await rememberPaidReferral(store, {lead_ref: session.metadata?.orientation_lead_ref,
     order_id: session.id, provider: paymentMethod==='Klarna'?'stripe_fr':'stripe_ae', paid:true,
     coaching: productNames.some(isCoachingProduct), customer_email:customerEmail, amount_cents:session.amount_total,
@@ -1392,6 +1401,14 @@ async function fulfillCapturedPayPalOrder(order, options = {}) {
       orderId: summary.identity,
     }))
     .filter(Boolean);
+
+  // Acheteur PayPal payé → SendPulse « My emails » (fire-and-forget, jamais bloquant).
+  (options.queueBuyerToMyEmails || queueBuyerToMyEmails)({
+    email: summary.customerEmail,
+    name: summary.customerName,
+    productNames: summary.productNames,
+    channel: 'paypal',
+  });
 
   await rememberPaidReferral(store, {lead_ref: order.purchase_units?.[0]?.custom_id || options.fallbackOrder?.lead_ref,
     order_id:order.id, provider:'paypal', paid:true, coaching:summary.productNames.some(isCoachingProduct), customer_email:summary.customerEmail,

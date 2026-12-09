@@ -211,6 +211,38 @@ test('ne répare jamais un faux total avec code, ebook ou quantité explicite', 
   }));
 });
 
+test('applique PEPTIDES399 (-399 €) comme Webflow sur les formules éligibles', () => {
+  const cart = validateAndPriceCart({ discountCode: 'PEPTIDES399', items: [{ name: 'Essential 12 semaines', quantity: 1 }] });
+  assert.equal(cart.discountCents, 39900);
+  assert.equal(cart.totalCents, 15000);
+  assert.equal(cart.promotionCode, 'PEPTIDES399');
+  for (const name of ['Elite 8 semaines', 'Elite 12 semaines', 'Private Lab 8 semaines', 'Private Lab 12 semaines']) {
+    assert.equal(validateAndPriceCart({ discountCode: 'PEPTIDES399', items: [{ name }] }).discountCents, 39900);
+  }
+  const mixed = validateAndPriceCart({ discountCode: 'PEPTIDES399', items: [{ name: 'Essential 12 semaines' }, { name: 'Anabolic Code' }] });
+  assert.equal(mixed.totalCents, 60800 - 39900);
+  const withTotal = validateAndPriceCart({ discountCode: 'PEPTIDES399', totalAmount: 150, items: [{ name: 'Essential 12 semaines' }] });
+  assert.equal(withTotal.totalCents, 15000);
+});
+
+test('refuse PEPTIDES399 sur les formules non éligibles', () => {
+  for (const name of ['Essential 4 semaines', 'Essential 8 semaines', 'Elite 4 semaines', 'Private Lab 4 semaines', 'Coaching sans suivi', 'Anabolic Code']) {
+    rejects({ discountCode: 'PEPTIDES399', items: [{ name }] }, /ne s’applique pas/);
+  }
+});
+
+test('PEPTIDES399 expire le 30/01/2027 23:59 heure de Paris', () => {
+  const realNow = Date.now;
+  try {
+    Date.now = () => Date.parse('2027-01-30T22:59:00Z');
+    assert.equal(validateAndPriceCart({ discountCode: 'PEPTIDES399', items: [{ name: 'Essential 12 semaines' }] }).totalCents, 15000);
+    Date.now = () => Date.parse('2027-01-30T23:00:00Z');
+    rejects({ discountCode: 'PEPTIDES399', items: [{ name: 'Essential 12 semaines' }] }, /Code promo inconnu/);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test('applique FAQ50 uniquement aux ebooks', () => {
   const cart = validateAndPriceCart({
     discountCode: 'FAQ50',

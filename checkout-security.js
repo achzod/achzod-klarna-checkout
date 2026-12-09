@@ -107,6 +107,9 @@ const DEFAULT_PROMOTION_RULES = Object.freeze({
   FAQ50: Object.freeze({ code: 'FAQ50', percentOff: 50, appliesTo: 'ebooks' }),
   ZOD20: Object.freeze({ code: 'ZOD20', percentOff: 20 }),
   BARIS30: Object.freeze({ code: 'BARIS30', percentOff: 30, appliesTo: 'coaching', validUntil: '2026-12-06T23:59:59+01:00' }),
+  // PEPTIDES399 : -399 € une fois par commande, comme dans Webflow (Selected products :
+  // Essential 12, Elite 8/12, Private Lab 8/12), jusqu'au 30/01/2027 23:59 (Paris).
+  PEPTIDES399: Object.freeze({ code: 'PEPTIDES399', amountOff: 39900, appliesTo: 'peptides399', validUntil: '2027-01-30T23:59:59+01:00' }),
   // Black Friday 2026 : -30 % sur coachings et ebooks, jusqu'au dimanche 29/11 minuit (Paris).
   BF30: Object.freeze({ code: 'BF30', percentOff: 30, validUntil: '2026-11-29T22:59:59Z' }),
 });
@@ -125,7 +128,18 @@ function getPromotionRules(overrides = {}, now = Date.now()) {
   return normalized;
 }
 
+const PEPTIDES399_PRODUCTS = new Set([
+  'Essential 12 semaines',
+  'Elite 8 semaines',
+  'Elite 12 semaines',
+  'Private Lab 8 semaines',
+  'Private Lab 12 semaines',
+]);
+
 function promotionApplies(rule, items) {
+  // Webflow « Selected products » + « Only apply discount once per order » :
+  // il suffit qu'une formule éligible soit dans le panier.
+  if (rule.appliesTo === 'peptides399') return items.some((item) => PEPTIDES399_PRODUCTS.has(item.name));
   if (rule.appliesTo === 'ebooks') return items.every((item) => item.kind === 'ebook');
   if (rule.appliesTo === 'coaching') return items.every((item) => item.kind === 'coaching');
   if (rule.appliesTo === 'coaching-8-12') {

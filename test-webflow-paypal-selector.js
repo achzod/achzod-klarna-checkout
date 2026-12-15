@@ -54,6 +54,17 @@ assert.match(
 
 assert.match(
   source,
+  /var WHOP_PAYMENT_NOTE = 'Paiement sécurisé par Whop, en EUR\. /,
+  'Quand Whop est actif, la note de paiement doit annoncer « Paiement sécurisé par Whop »',
+);
+assert.doesNotMatch(
+  source.match(/var WHOP_PAYMENT_NOTE = '[^']*'/)[0],
+  /Stripe|Klarna/,
+  'La note Whop ne doit citer ni Stripe ni Klarna',
+);
+
+assert.match(
+  source,
   /Pay with browser\\\.\?\/gi, 'Payer avec ce navigateur'/,
   'Le paiement natif Webflow doit être traduit en français sur le checkout',
 );

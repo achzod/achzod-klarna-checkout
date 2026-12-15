@@ -727,7 +727,7 @@
   // via Whop + PayPal 4x directement depuis le panier, sans passer par le
   // checkout natif Webflow (qui exige Stripe pour la carte).
   // ---------------------------------------------------------------------------
-  var WHOP_PAYMENT_NOTE = 'Paiement en EUR. *Paiement en plusieurs fois selon éligibilité sur la page de paiement, 4x PayPal sous réserve d’éligibilité.';
+  var WHOP_PAYMENT_NOTE = 'Paiement sécurisé par Whop, en EUR. *Paiement en plusieurs fois selon éligibilité sur la page de paiement, 4x PayPal sous réserve d’éligibilité.';
   var checkoutConfigPromise = null;
 
   function loadCheckoutConfig() {

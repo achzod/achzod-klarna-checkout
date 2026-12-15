@@ -4,8 +4,9 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node test-checkout-security.js && node test-checkout-runtime.js && node test-order-matching.js && node test-product-routing.js && node test-ebook-downloads.js && node test-paypal-client.js && node test-webflow-paypal-selector.js && node test-webhook-idempotency.js && node test-orientation-attribution.js && node test-my-emails-sync.js",
+    "test": "node test-checkout-security.js && node test-checkout-runtime.js && node test-order-matching.js && node test-product-routing.js && node test-ebook-downloads.js && node test-paypal-client.js && node test-webflow-paypal-selector.js && node test-webhook-idempotency.js && node test-orientation-attribution.js && node test-my-emails-sync.js && node test-whop.js",
     "test:webhook": "node test-webhook-idempotency.js",
+    "test:whop": "node test-whop.js",
     "test:routing": "node test-order-matching.js && node test-product-routing.js",
     "test:live": "node test-complet-systeme.js"
   },

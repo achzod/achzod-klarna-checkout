@@ -152,18 +152,10 @@ test('applique DISCOVERY20 uniquement aux six variantes coaching 8 et 12 semaine
   }
 });
 
-test('refuse explicitement DISCOVERY20 sur les 4 semaines et les produits non coaching', () => {
-  for (const name of [
-    'Essential 4 semaines',
-    'Elite 4 semaines',
-    'Private Lab 4 semaines',
-    'Coaching sans suivi',
-    'Anabolic Code',
-  ]) {
-    rejects(
-      { discountCode: 'DISCOVERY20', items: [{ name, quantity: 1 }] },
-      /ne s’applique pas/,
-    );
+test('DISCOVERY20 s’applique aussi aux 4 semaines et aux ebooks (comme ZOD20)', () => {
+  for (const [name, amount] of [['Essential 4 semaines', 24900], ['Private Lab 4 semaines', 49900], ['Anabolic Code', 5900]]) {
+    const cart = validateAndPriceCart({ discountCode: 'DISCOVERY20', items: [{ name, quantity: 1 }] });
+    assert.equal(cart.totalCents, amount - Math.round(amount * 0.2), name);
   }
 });
 

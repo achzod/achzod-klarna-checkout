@@ -323,6 +323,23 @@ test('recalcule intégralement les paniers mixtes coaching et ebooks', () => {
   }, /prix catalogue/);
 });
 
+test('aligne les codes actifs Webflow (relevé du 15/12/2026)', () => {
+  const total = (discountCode, names) => validateAndPriceCart({ discountCode, items: names.map((name) => ({ name, quantity: 1 })) }).totalCents;
+  assert.equal(total('PEPTIDES299', ['Elite 12 semaines']), 89900 - 29900);
+  assert.equal(total('PEPTIDES199', ['Essential 12 semaines']), 54900 - 19900);
+  rejects({ discountCode: 'PEPTIDES299', items: [{ name: 'Essential 8 semaines' }] }, /ne s’applique pas/);
+  for (const code of ['QUIZ20', 'ANALYSE20', 'NEUROCORE20']) assert.equal(total(code, ['Anabolic Code']), 4720);
+  assert.equal(total('BOOKPEPTIDES99', ['Essential 4 semaines']), 24900 - 9900);
+  rejects({ discountCode: 'BOOKPEPTIDES99', items: [{ name: 'Anabolic Code' }] }, /ne s’applique pas/);
+  // NASSIM30 : -30 % sur les seules formules sélectionnées.
+  assert.equal(total('NASSIM30', ['Private Lab 12 semaines', 'Anabolic Code']), 119900 - 35970 + 5900);
+  rejects({ discountCode: 'NASSIM30', items: [{ name: 'Elite 8 semaines' }] }, /ne s’applique pas/);
+  // DAVID209 : -209,30 € dès 549 € de coaching.
+  assert.equal(total('DAVID209', ['Essential 12 semaines']), 54900 - 20930);
+  rejects({ discountCode: 'DAVID209', items: [{ name: 'Essential 8 semaines' }] }, /ne s’applique pas/);
+  rejects({ discountCode: 'PEPTIDES20', items: [{ name: 'Essential 12 semaines' }] }, /Code promo inconnu/);
+});
+
 let failed = 0;
 for (const { name, fn } of tests) {
   try {
@@ -336,3 +353,4 @@ for (const { name, fn } of tests) {
 }
 console.log(`\n${tests.length - failed}/${tests.length} tests réussis`);
 if (failed) process.exitCode = 1;
+

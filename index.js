@@ -10,7 +10,7 @@ const { createHash, randomUUID, timingSafeEqual } = require('node:crypto');
 const fetch = require('node-fetch');
 const { MemoryFulfillmentStore, RedisFulfillmentStore } = require('./fulfillment-store');
 const { queueBuyerToMyEmails } = require('./my-emails-sync');
-const { CheckoutValidationError, PRODUCTS, PROMOTIONS, buildLineItems, resolveProduct } = require('./checkout-security');
+const { CheckoutValidationError, PRODUCTS, PROMOTIONS, buildLineItems, promotionMaxUses, resolveProduct } = require('./checkout-security');
 const {
   capturePayPalOrder,
   createPayPalOrder,
@@ -472,6 +472,28 @@ function whopPaidOrderKey(ref) {
   return `whop_paid:${String(ref || '').trim()}`;
 }
 
+// Codes nominatifs à usage limité (ex. NASSIM30, DAVID209) : compteur partagé.
+const PROMO_USES_TTL_MS = 400 * 24 * 60 * 60 * 1000;
+function promoUsesKey(code) {
+  return `promo_uses:${String(code || '').trim().toUpperCase()}`;
+}
+async function assertPromotionUsesLeft(cart, store) {
+  const max = cart && cart.promotionCode ? promotionMaxUses(cart.promotionCode) : null;
+  if (!max || !store || typeof store.getJson !== 'function') return;
+  const used = Number((await store.getJson({ key: promoUsesKey(cart.promotionCode) }))?.count || 0);
+  if (used >= max) throw new CheckoutValidationError(`Le code promo ${cart.promotionCode} a déjà été utilisé`);
+}
+async function recordPromotionUse(code, store, identity) {
+  if (!code || !promotionMaxUses(code) || !store || typeof store.setJson !== 'function') return;
+  const current = (await store.getJson({ key: promoUsesKey(code) })) || { count: 0, payments: [] };
+  if ((current.payments || []).includes(identity)) return;
+  await store.setJson({
+    key: promoUsesKey(code),
+    value: { count: Number(current.count || 0) + 1, payments: [...(current.payments || []), identity].slice(-20) },
+    ttlMs: PROMO_USES_TTL_MS,
+  });
+}
+
 async function createWhopCheckout(req, res, options = {}) {
   if (!whop.isWhopEnabled()) {
     return res.status(503).json({ error: 'Paiement par carte indisponible pour le moment.' });
@@ -487,6 +509,7 @@ async function createWhopCheckout(req, res, options = {}) {
       return res.status(400).json({ error: 'Montant trop faible pour un paiement par carte (minimum 1 €).' });
     }
     const store = options.store || getDefaultFulfillmentStore();
+    await assertPromotionUsesLeft(cart, store);
     // Double clic / retour arrière : on réutilise le même checkout pendant 20 min.
     const idempotencyKey = buildIdempotencyKey(req, cart, email);
     const reuseKey = `whop_checkout_attempt:${idempotencyKey}`;
@@ -616,6 +639,7 @@ app.post(['/checkout-paypal', '/create-paypal-order'], checkoutRateLimit, async 
   try {
     const { successUrl, cancelUrl, customerEmail } = req.body;
     const cart = buildLineItems(req.body, false);
+    await assertPromotionUsesLeft(cart, getDefaultFulfillmentStore());
     const email = validateCustomerEmail(customerEmail);
     const urls = buildCheckoutUrls(successUrl, cancelUrl);
     const returnUrl = new URL('/paypal/return', getPublicBaseUrl(req));
@@ -1611,6 +1635,9 @@ async function fulfillWhopPayment(payment, options = {}) {
   const ebooks = productNames
     .map((name) => findEbookLink(name.replace(/ x\d+$/, ''), { customerEmail, orderId: identity }))
     .filter(Boolean);
+
+  await recordPromotionUse(pendingOrder?.promotionCode, store, identity)
+    .catch((error) => console.error('Whop: compteur code promo non mis à jour:', error.message));
 
   if (whop.isWhopRef(ref) && typeof store.setJson === 'function') {
     // Lu par /order-data et /download-links (page /order-confirmation).

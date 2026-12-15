@@ -112,6 +112,18 @@ const DEFAULT_PROMOTION_RULES = Object.freeze({
   PEPTIDES399: Object.freeze({ code: 'PEPTIDES399', amountOff: 39900, appliesTo: 'peptides399', validUntil: '2027-01-30T23:59:59+01:00' }),
   // Black Friday 2026 : -30 % sur coachings et ebooks, jusqu'au dimanche 29/11 minuit (Paris).
   BF30: Object.freeze({ code: 'BF30', percentOff: 30, validUntil: '2026-11-29T22:59:59Z' }),
+  // Alignement Webflow (codes actifs relevés le 2026-12-15) : sans ça, le bouton
+  // carte Whop refusait ces codes (« Code promo inconnu »).
+  PEPTIDES299: Object.freeze({ code: 'PEPTIDES299', amountOff: 29900, appliesTo: 'peptides399' }),
+  PEPTIDES199: Object.freeze({ code: 'PEPTIDES199', amountOff: 19900, appliesTo: 'peptides399' }),
+  QUIZ20: Object.freeze({ code: 'QUIZ20', percentOff: 20 }),
+  ANALYSE20: Object.freeze({ code: 'ANALYSE20', percentOff: 20 }),
+  NEUROCORE20: Object.freeze({ code: 'NEUROCORE20', percentOff: 20 }),
+  // Webflow : -99 € une fois par commande dès qu'un coaching 4/8/12 semaines est dans le panier.
+  BOOKPEPTIDES99: Object.freeze({ code: 'BOOKPEPTIDES99', amountOff: 9900, appliesTo: 'coaching-weeks' }),
+  // Codes nominatifs à usage unique (Webflow : Total usage limit 1).
+  NASSIM30: Object.freeze({ code: 'NASSIM30', percentOff: 30, appliesTo: 'products', products: Object.freeze(['Elite 12 semaines', 'Private Lab 8 semaines', 'Private Lab 12 semaines']), maxUses: 1 }),
+  DAVID209: Object.freeze({ code: 'DAVID209', amountOff: 20930, appliesTo: 'coaching-weeks', minSubtotal: 54900, maxUses: 1, validUntil: '2027-01-25T23:59:59+01:00' }),
 });
 
 function getPromotionRules(overrides = {}, now = Date.now()) {
@@ -140,6 +152,8 @@ function promotionApplies(rule, items) {
   // Webflow « Selected products » + « Only apply discount once per order » :
   // il suffit qu'une formule éligible soit dans le panier.
   if (rule.appliesTo === 'peptides399') return items.some((item) => PEPTIDES399_PRODUCTS.has(item.name));
+  if (rule.appliesTo === 'coaching-weeks') return items.some((item) => item.kind === 'coaching' && /\bsemaines$/.test(item.name));
+  if (rule.appliesTo === 'products') return items.some((item) => (rule.products || []).includes(item.name));
   if (rule.appliesTo === 'ebooks') return items.every((item) => item.kind === 'ebook');
   if (rule.appliesTo === 'coaching') return items.every((item) => item.kind === 'coaching');
   if (rule.appliesTo === 'coaching-8-12') {
@@ -152,6 +166,9 @@ function discountForRule(rule, items, subtotalCents) {
   if (!promotionApplies(rule, items)) {
     throw new CheckoutValidationError(`Le code promo ${rule.code} ne s’applique pas à ce panier`);
   }
+  if (Number.isFinite(Number(rule.minSubtotal)) && subtotalCents < Number(rule.minSubtotal)) {
+    throw new CheckoutValidationError(`Le code promo ${rule.code} ne s’applique pas à ce panier`);
+  }
   if (Number.isFinite(Number(rule.amountOff))) {
     const discount = Math.round(Number(rule.amountOff));
     if (discount <= 0 || discount >= subtotalCents) {
@@ -162,7 +179,11 @@ function discountForRule(rule, items, subtotalCents) {
   if (Number.isFinite(Number(rule.percentOff))) {
     const percent = Number(rule.percentOff);
     if (percent <= 0 || percent >= 100) throw new CheckoutValidationError(`Code promo ${rule.code} invalide`);
-    return Math.round(subtotalCents * percent / 100);
+    // Webflow « Selected products » en pourcentage : la remise ne porte que sur ces produits.
+    const base = rule.appliesTo === 'products'
+      ? items.filter((item) => (rule.products || []).includes(item.name)).reduce((sum, item) => sum + item.amount * item.quantity, 0)
+      : subtotalCents;
+    return Math.round(base * percent / 100);
   }
   throw new CheckoutValidationError(`Code promo ${rule.code} invalide`);
 }
@@ -300,6 +321,7 @@ function validateAndPriceCart(body, promotionOverrides = {}) {
       totalCents = clientTotalCents;
     } else if (clientTotalCents < subtotalCents) {
       const inferredRule = Object.values(promotionRules).find((rule) => {
+        if (rule.maxUses) return false; // code nominatif : jamais déduit sans être saisi
         try {
           return subtotalCents - discountForRule(rule, pricedItems, subtotalCents) === clientTotalCents;
         } catch (error) {
@@ -347,7 +369,13 @@ function buildLineItems(body, useStripePriceIds) {
   };
 }
 
+function promotionMaxUses(code) {
+  const rule = DEFAULT_PROMOTION_RULES[normalizePromotionCode(code)];
+  return rule && Number.isSafeInteger(rule.maxUses) ? rule.maxUses : null;
+}
+
 module.exports = {
+  promotionMaxUses,
   CheckoutValidationError,
   PROMOTIONS,
   PRODUCTS,

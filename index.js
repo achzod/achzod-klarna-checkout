@@ -459,7 +459,7 @@ async function createKlarnaSession(req, res) {
 app.post(['/checkout-klarna', '/create-klarna-session'], checkoutRateLimit, createKlarnaSession);
 
 // ---------------------------------------------------------------------------
-// Whop : carte bancaire et paiement en plusieurs fois (WHOP_ENABLED=true)
+// Whop : carte bancaire (pas de paiement fractionné) (WHOP_ENABLED=true)
 // ---------------------------------------------------------------------------
 const WHOP_PENDING_ORDER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const WHOP_CHECKOUT_REUSE_TTL_MS = 20 * 60 * 1000;

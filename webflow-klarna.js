@@ -18,7 +18,7 @@
   var API_URL = 'https://achzod-klarna-checkout.onrender.com/checkout-klarna';
   var PAYPAL_API_URL = 'https://achzod-klarna-checkout.onrender.com/checkout-paypal';
   var PAYPAL_CONFIG_URL = 'https://achzod-klarna-checkout.onrender.com/paypal/config';
-  // Whop (carte + paiement en plusieurs fois) : activé côté serveur par WHOP_ENABLED,
+  // Whop (carte bancaire, sans paiement fractionné) : activé côté serveur par WHOP_ENABLED,
   // annoncé par /paypal/config (champ `whop`). PayPal reste sur son propre rail.
   var WHOP_API_URL = 'https://achzod-klarna-checkout.onrender.com/checkout-whop';
   var DRAWER_BAR_ID = 'achzod-cart-drawer-pay';
@@ -723,11 +723,15 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Panier latéral (cart drawer) : quand Whop est actif, carte / plusieurs fois
+  // Panier latéral (cart drawer) : quand Whop est actif, carte bancaire
   // via Whop + PayPal 4x directement depuis le panier, sans passer par le
   // checkout natif Webflow (qui exige Stripe pour la carte).
   // ---------------------------------------------------------------------------
-  var WHOP_PAYMENT_NOTE = 'Paiement sécurisé par Whop, en EUR. *Paiement en plusieurs fois selon éligibilité sur la page de paiement, 4x PayPal sous réserve d’éligibilité.';
+  // Whop n'offre pas de paiement fractionné par carte : libellé « Carte bancaire »,
+  // seul PayPal 4x garde l'astérisque d'éligibilité.
+  var WHOP_CARD_LABEL = 'Carte bancaire';
+  var WHOP_CARD_ARIA = 'Payer par carte bancaire';
+  var WHOP_PAYMENT_NOTE = 'Paiement sécurisé par Whop, en EUR. *4x PayPal sous réserve d’éligibilité.';
   var checkoutConfigPromise = null;
 
   function loadCheckoutConfig() {
@@ -773,7 +777,7 @@
     bar.setAttribute('style', 'margin:12px 0 6px;font-family:inherit');
     bar.innerHTML = '<input type="text" class="ac-drawer-promo" autocomplete="off" placeholder="Code promo (facultatif)" aria-label="Code promo" style="width:100%;margin:0 0 8px;padding:10px 12px;border:1px solid rgba(0,0,0,.2);border-radius:8px;font-size:14px">'
       + '<div class="ac-payment-grid" style="display:grid;grid-template-columns:' + (config.paypal ? '1fr 1fr' : '1fr') + ';gap:8px">'
-      + '<button type="button" class="ac-whop-btn" aria-label="Payer par carte bancaire ou en plusieurs fois sous réserve d’éligibilité" style="width:100%;padding:13px 10px;background:#0A0B09;color:#fff;font-weight:800;font-size:14px;border:0;border-radius:10px;cursor:pointer;white-space:nowrap">Carte / plusieurs fois*</button>'
+      + '<button type="button" class="ac-whop-btn" aria-label="' + WHOP_CARD_ARIA + '" style="width:100%;padding:13px 10px;background:#0A0B09;color:#fff;font-weight:800;font-size:14px;border:0;border-radius:10px;cursor:pointer;white-space:nowrap">' + WHOP_CARD_LABEL + '</button>'
       + (config.paypal ? '<button type="button" class="ac-paypal-btn" aria-label="Payer avec PayPal en 4 fois sous réserve d’éligibilité" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;padding:13px 10px;background:#fff;color:#003087;font-weight:800;font-size:14px;border:1px solid rgba(0,0,0,.12);border-radius:10px;cursor:pointer;white-space:nowrap"><img src="https://www.paypalobjects.com/webstatic/icon/pp258.png" alt="PayPal" style="height:18px">PayPal 4x*</button>' : '')
       + '</div><div class="ac-payment-note" style="margin:6px 0 0;font-size:11px;line-height:1.25;text-align:center;opacity:.8">' + WHOP_PAYMENT_NOTE + '</div>'
       + '<div role="alert" aria-live="polite" style="display:none;margin:6px 0 0;font-size:13px;font-weight:700;text-align:center"></div>';
@@ -904,7 +908,7 @@
     wrap.setAttribute('style', 'position:fixed;bottom:0;left:0;right:0;z-index:99999;padding:12px 15px;background:#FFB3C7;box-shadow:0 -4px 18px rgba(0,0,0,.25)');
     var whopEnabled = isWhopEnabled();
     var firstButton = whopEnabled
-      ? '<button type="button" class="ac-klarna-btn ac-whop-btn" aria-label="Payer par carte bancaire ou en plusieurs fois sous réserve d’éligibilité" style="width:100%;display:flex;align-items:center;justify-content:center;gap:10px;padding:15px 14px;background:#0A0B09;color:#fff;font-weight:800;font-size:15px;border:0;border-radius:10px;cursor:pointer">Carte / plusieurs fois*</button>'
+      ? '<button type="button" class="ac-klarna-btn ac-whop-btn" aria-label="' + WHOP_CARD_ARIA + '" style="width:100%;display:flex;align-items:center;justify-content:center;gap:10px;padding:15px 14px;background:#0A0B09;color:#fff;font-weight:800;font-size:15px;border:0;border-radius:10px;cursor:pointer">' + WHOP_CARD_LABEL + '</button>'
       : '<button type="button" class="ac-klarna-btn" aria-label="Payer avec Klarna en 3 fois sous réserve d’éligibilité" style="width:100%;display:flex;align-items:center;justify-content:center;gap:10px;padding:15px 14px;background:#0A0B09;color:#fff;font-weight:800;font-size:15px;border:0;border-radius:10px;cursor:pointer"><img src="https://x.klarnacdn.net/payment-method/assets/badges/generic/klarna.svg" alt="Klarna" style="height:22px">Klarna 3x*</button>';
     var paymentNote = whopEnabled
       ? WHOP_PAYMENT_NOTE

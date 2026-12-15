@@ -212,7 +212,18 @@ function fakeWhopFetch(calls) {
   // 7. Script Webflow : bouton Whop dans la barre du checkout et dans le panier latéral, PayPal conservé.
   const script = fs.readFileSync(path.join(__dirname, 'webflow-klarna.js'), 'utf8');
   assert.match(script, /checkout-whop/);
-  assert.match(script, /Carte \/ plusieurs fois\*/);
+  // Libellé : Whop ne propose pas de paiement fractionné → « Carte bancaire », sans astérisque ni promesse.
+  assert.match(script, /var WHOP_CARD_LABEL = 'Carte bancaire';/);
+  assert.equal((script.match(/>' \+ WHOP_CARD_LABEL \+ '<\/button>/g) || []).length, 2, 'bouton Whop « Carte bancaire » dans la barre /checkout et le panier');
+  assert.doesNotMatch(script, /Carte \/ plusieurs fois/);
+  assert.doesNotMatch(script, /carte bancaire ou en plusieurs fois/);
+  const whopNote = script.match(/var WHOP_PAYMENT_NOTE = '([^']*)'/)[1];
+  assert.equal(whopNote, 'Paiement sécurisé par Whop, en EUR. *4x PayPal sous réserve d’éligibilité.');
+  assert.doesNotMatch(whopNote, /plusieurs fois|Klarna|3x/);
+  // Mode Stripe/Klarna (Whop off) inchangé.
+  assert.match(script, />Klarna 3x\*<\/button>/);
+  assert.match(script, /Paiement en EUR\. \*3x Klarna et 4x PayPal sous réserve d’éligibilité\./);
+  assert.equal((script.match(/PayPal 4x\*<\/button>/g) || []).length, 2);
   assert.match(script, /w-commerce-commercecartfooter/);
   assert.match(script, /var cardRail = whopEnabled \? WHOP_RAIL : KLARNA_RAIL;/);
   assert.match(script, /PAYPAL_API_URL = 'https:\/\/achzod-klarna-checkout\.onrender\.com\/checkout-paypal'/);

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Whop : checkout carte / paiement en plusieurs fois pour le panier Webflow.
+ * Whop : checkout carte bancaire (pas de paiement fractionné) pour le panier Webflow.
  *
  * Activé par WHOP_ENABLED=true. Doc :
  *  - https://docs.whop.com/developer/payments/sell-a-product.md (POST /checkout_configurations, variante en ligne)

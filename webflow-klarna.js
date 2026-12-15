@@ -18,6 +18,20 @@
   var API_URL = 'https://achzod-klarna-checkout.onrender.com/checkout-klarna';
   var PAYPAL_API_URL = 'https://achzod-klarna-checkout.onrender.com/checkout-paypal';
   var PAYPAL_CONFIG_URL = 'https://achzod-klarna-checkout.onrender.com/paypal/config';
+  // Whop (carte + paiement en plusieurs fois) : activé côté serveur par WHOP_ENABLED,
+  // annoncé par /paypal/config (champ `whop`). PayPal reste sur son propre rail.
+  var WHOP_API_URL = 'https://achzod-klarna-checkout.onrender.com/checkout-whop';
+  var DRAWER_BAR_ID = 'achzod-cart-drawer-pay';
+  var CART_ITEM_SELECTOR = '.w-commerce-commercecartitem';
+  var NATIVE_CARD_SELECTORS = [
+    '.w-commerce-commercecheckoutplaceorderbutton',
+    '[data-node-type="commerce-checkout-place-order-button"]',
+    '.w-commerce-commercecheckoutpaymentinfowrapper',
+    '.w-commerce-commercecheckoutbillingaddresswrapper',
+    '[data-node-type="commerce-checkout-quick-checkout-actions"]',
+    '.w-commerce-commercequickcheckoutactions'
+  ];
+  var lastCheckoutConfig = null;
   var BUTTON_ID = 'achzod-klarna-checkout';
   var LEGACY_IDS = ['klarna-fixed-btn', 'ac-klarna-fixed', 'ac-klarna-btn'];
   var LEGACY_PAYPAL_SELECTORS = [
@@ -231,12 +245,30 @@
     });
   }
 
-  async function openKlarnaCheckout(button, errorBox) {
+  var KLARNA_RAIL = {
+    url: API_URL,
+    opening: 'Ouverture de Klarna...',
+    event: 'klarna_checkout',
+    unavailable: 'Klarna est momentanément indisponible. Réessaie dans un instant.'
+  };
+  var WHOP_RAIL = {
+    url: WHOP_API_URL,
+    opening: 'Ouverture du paiement...',
+    event: 'whop_checkout',
+    unavailable: 'Le paiement par carte est momentanément indisponible. Réessaie dans un instant ou utilise PayPal.'
+  };
+
+  function isWhopEnabled() {
+    return !!(lastCheckoutConfig && lastCheckoutConfig.whop === true);
+  }
+
+  async function openKlarnaCheckout(button, errorBox, rail, payloadBuilder) {
     if (button && button.disabled) return;
+    rail = rail || KLARNA_RAIL;
 
     var payload;
     try {
-      payload = await buildPayload();
+      payload = await (payloadBuilder || buildPayload)();
     } catch (_) {
       payload = { items: [] };
     }
@@ -253,29 +285,29 @@
     if (button) {
       button.disabled = true;
       button.style.opacity = '.72';
-      button.textContent = 'Ouverture de Klarna...';
+      button.textContent = rail.opening;
     }
     if (errorBox) errorBox.style.display = 'none';
 
     var attemptId = newAttemptId();
-    track('klarna_checkout_started', {
+    track(rail.event + '_started', {
       cart_quantity: payload.items.reduce(function (sum, item) { return sum + item.quantity; }, 0),
     });
 
     try {
-      var response = await fetch(API_URL, {
+      var response = await fetch(rail.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Checkout-Attempt': attemptId },
         body: JSON.stringify(Object.assign({},payload,{lead_ref:orientationLeadRef()})),
       });
       var data = await response.json().catch(function () { return {}; });
       if (!response.ok || !data.url) throw new Error(data.error || 'Le paiement ne répond pas');
-      track('klarna_checkout_ready');
+      track(rail.event + '_ready');
       window.location.assign(data.url);
     } catch (error) {
-      track('klarna_checkout_error', { message: String(error.message || 'unknown').slice(0, 120) });
+      track(rail.event + '_error', { message: String(error.message || 'unknown').slice(0, 120) });
       if (errorBox) {
-        errorBox.textContent = String(error.message || 'Klarna est momentanément indisponible. Réessaie dans un instant.');
+        errorBox.textContent = String(error.message || rail.unavailable);
         errorBox.style.display = 'block';
       }
       if (button) {
@@ -298,6 +330,7 @@
       });
       window.clearTimeout(timeout);
       var data = await response.json().catch(function () { return {}; });
+      if (response.ok) lastCheckoutConfig = data;
       if (response.ok) return data.enabled !== false;
       // Une panne réseau/config transitoire ne doit pas faire disparaître
       // silencieusement PayPal. Le clic conservera son message d’erreur dédié.
@@ -307,12 +340,12 @@
     }
   }
 
-  async function openPayPalCheckout(button, errorBox) {
+  async function openPayPalCheckout(button, errorBox, payloadBuilder) {
     if (button && button.disabled) return;
 
     var payload;
     try {
-      payload = await buildPayload();
+      payload = await (payloadBuilder || buildPayload)();
     } catch (_) {
       payload = { items: [] };
     }
@@ -351,7 +384,9 @@
     } catch (error) {
       track('paypal_checkout_error', { message: String(error.message || 'unknown').slice(0, 120) });
       if (errorBox) {
-        errorBox.textContent = String(error.message || 'PayPal est momentanément indisponible. Utilise Klarna ou carte bancaire.');
+        errorBox.textContent = String(error.message || (isWhopEnabled()
+          ? 'PayPal est momentanément indisponible. Utilise la carte bancaire.'
+          : 'PayPal est momentanément indisponible. Utilise Klarna ou carte bancaire.'));
         errorBox.style.display = 'block';
       }
       if (button) {
@@ -687,6 +722,116 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
+  // ---------------------------------------------------------------------------
+  // Panier latéral (cart drawer) : quand Whop est actif, carte / plusieurs fois
+  // via Whop + PayPal 4x directement depuis le panier, sans passer par le
+  // checkout natif Webflow (qui exige Stripe pour la carte).
+  // ---------------------------------------------------------------------------
+  var WHOP_PAYMENT_NOTE = 'Paiement en EUR. *Paiement en plusieurs fois selon éligibilité sur la page de paiement, 4x PayPal sous réserve d’éligibilité.';
+  var checkoutConfigPromise = null;
+
+  function loadCheckoutConfig() {
+    if (!checkoutConfigPromise) {
+      checkoutConfigPromise = isPayPalAvailable().then(function (paypal) {
+        return { paypal: paypal, whop: isWhopEnabled() };
+      });
+    }
+    return checkoutConfigPromise;
+  }
+
+  function readDrawerItems() {
+    return Array.prototype.map.call(document.querySelectorAll(CART_ITEM_SELECTOR), function (row) {
+      var style = window.getComputedStyle(row);
+      if (style.display === 'none' || style.visibility === 'hidden') return null;
+      var info = row.querySelector('.w-commerce-commercecartiteminfo') || row;
+      var name = cleanProductName(info.textContent);
+      var input = row.querySelector('input.w-commerce-commercecartquantity, input[type="number"], input[name*="quantity" i]');
+      var quantity = input && Number.isSafeInteger(Number(input.value)) && Number(input.value) > 0 ? Number(input.value) : 1;
+      return name ? { name: name.slice(0, 120), quantity: Math.min(quantity, 10) } : null;
+    }).filter(Boolean);
+  }
+
+  function buildDrawerPayloadFrom(bar) {
+    return function () {
+      var promoInput = bar.querySelector('.ac-drawer-promo');
+      var payload = {
+        items: readDrawerItems(),
+        customerEmail: '',
+        successUrl: 'https://achzodcoaching.com/order-confirmation',
+        cancelUrl: 'https://achzodcoaching.com/checkout',
+      };
+      var code = normalizePromotionCode(promoInput ? promoInput.value : '');
+      if (code) payload.discountCode = code;
+      return Promise.resolve(payload);
+    };
+  }
+
+  function renderDrawerBar(footer, config) {
+    if (!footer || document.getElementById(DRAWER_BAR_ID)) return;
+    var bar = document.createElement('div');
+    bar.id = DRAWER_BAR_ID;
+    bar.setAttribute('style', 'margin:12px 0 6px;font-family:inherit');
+    bar.innerHTML = '<input type="text" class="ac-drawer-promo" autocomplete="off" placeholder="Code promo (facultatif)" aria-label="Code promo" style="width:100%;margin:0 0 8px;padding:10px 12px;border:1px solid rgba(0,0,0,.2);border-radius:8px;font-size:14px">'
+      + '<div class="ac-payment-grid" style="display:grid;grid-template-columns:' + (config.paypal ? '1fr 1fr' : '1fr') + ';gap:8px">'
+      + '<button type="button" class="ac-whop-btn" aria-label="Payer par carte bancaire ou en plusieurs fois sous réserve d’éligibilité" style="width:100%;padding:13px 10px;background:#0A0B09;color:#fff;font-weight:800;font-size:14px;border:0;border-radius:10px;cursor:pointer;white-space:nowrap">Carte / plusieurs fois*</button>'
+      + (config.paypal ? '<button type="button" class="ac-paypal-btn" aria-label="Payer avec PayPal en 4 fois sous réserve d’éligibilité" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;padding:13px 10px;background:#fff;color:#003087;font-weight:800;font-size:14px;border:1px solid rgba(0,0,0,.12);border-radius:10px;cursor:pointer;white-space:nowrap"><img src="https://www.paypalobjects.com/webstatic/icon/pp258.png" alt="PayPal" style="height:18px">PayPal 4x*</button>' : '')
+      + '</div><div class="ac-payment-note" style="margin:6px 0 0;font-size:11px;line-height:1.25;text-align:center;opacity:.8">' + WHOP_PAYMENT_NOTE + '</div>'
+      + '<div role="alert" aria-live="polite" style="display:none;margin:6px 0 0;font-size:13px;font-weight:700;text-align:center"></div>';
+    var checkoutButton = footer.querySelector('.w-commerce-commercecartcheckoutbutton, [data-node-type="cart-checkout-button"]');
+    if (checkoutButton && checkoutButton.parentNode) checkoutButton.parentNode.insertBefore(bar, checkoutButton);
+    else footer.appendChild(bar);
+
+    var errorBox = bar.querySelector('[role="alert"]');
+    var promo = bar.querySelector('.ac-drawer-promo');
+    var payloadBuilder = buildDrawerPayloadFrom(bar);
+    // Le champ est dans le formulaire du panier Webflow : Entrée ne doit pas le soumettre.
+    promo.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') event.preventDefault();
+    });
+    var whopButton = bar.querySelector('.ac-whop-btn');
+    whopButton.addEventListener('click', function () {
+      return openKlarnaCheckout(whopButton, errorBox, WHOP_RAIL, payloadBuilder);
+    });
+    var paypalButton = bar.querySelector('.ac-paypal-btn');
+    if (paypalButton) paypalButton.addEventListener('click', function () {
+      return openPayPalCheckout(paypalButton, errorBox, payloadBuilder);
+    });
+  }
+
+  function ensureDrawerBar() {
+    var footer = document.querySelector('.w-commerce-commercecartfooter');
+    if (!footer || document.getElementById(DRAWER_BAR_ID)) return;
+    if (!document.querySelector(CART_ITEM_SELECTOR)) return;
+    loadCheckoutConfig().then(function (config) {
+      if (config.whop) renderDrawerBar(document.querySelector('.w-commerce-commercecartfooter'), config);
+    }).catch(function () {});
+  }
+
+  function setupCartDrawerPayments() {
+    function soon() {
+      [150, 600, 1500].forEach(function (delay) { window.setTimeout(ensureDrawerBar, delay); });
+    }
+    // Ouverture du panier, ajout au panier ou changement de quantité : Webflow
+    // re-rend le panier, on remet la barre si elle a disparu.
+    document.addEventListener('click', function (event) {
+      var target = event.target && event.target.closest
+        ? event.target.closest('[data-node-type="commerce-cart-open-link"], .w-commerce-commercecartopenlink, [data-node-type="commerce-add-to-cart-button"], .w-commerce-commerceaddtocartbutton, .w-commerce-commercecartcontainerwrapper')
+        : null;
+      if (target) soon();
+    }, true);
+    document.addEventListener('change', function (event) {
+      if (event.target && event.target.closest && event.target.closest('.w-commerce-commercecartcontainerwrapper')) soon();
+    }, true);
+  }
+
+  function hideNativeCardCheckout() {
+    if (!lastCheckoutConfig || lastCheckoutConfig.hideNativeCheckout !== true) return;
+    var style = document.createElement('style');
+    style.id = 'achzod-hide-native-card';
+    style.textContent = NATIVE_CARD_SELECTORS.join(',') + '{display:none!important}';
+    document.head.appendChild(style);
+  }
+
   var isCheckoutPage = /\/checkout\/?$/.test(window.location.pathname);
 
   if (document.readyState === 'loading') {
@@ -711,8 +856,10 @@
 
   } else if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', injectCoachingWhatsAppHub);
+    document.addEventListener('DOMContentLoaded', setupCartDrawerPayments);
   } else {
     injectCoachingWhatsAppHub();
+    setupCartDrawerPayments();
   }
 
   if (!isCheckoutPage) return;
@@ -755,7 +902,15 @@
     var wrap = document.createElement('div');
     wrap.id = BUTTON_ID;
     wrap.setAttribute('style', 'position:fixed;bottom:0;left:0;right:0;z-index:99999;padding:12px 15px;background:#FFB3C7;box-shadow:0 -4px 18px rgba(0,0,0,.25)');
-    wrap.innerHTML = '<div class="ac-payment-grid" style="width:100%;max-width:520px;margin:0 auto;display:grid;grid-template-columns:' + (paypalAvailable ? '1fr 1fr' : '1fr') + ';gap:10px"><button type="button" class="ac-klarna-btn" aria-label="Payer avec Klarna en 3 fois sous réserve d’éligibilité" style="width:100%;display:flex;align-items:center;justify-content:center;gap:10px;padding:15px 14px;background:#0A0B09;color:#fff;font-weight:800;font-size:15px;border:0;border-radius:10px;cursor:pointer"><img src="https://x.klarnacdn.net/payment-method/assets/badges/generic/klarna.svg" alt="Klarna" style="height:22px">Klarna 3x*</button>' + (paypalAvailable ? '<button type="button" class="ac-paypal-btn" aria-label="Payer avec PayPal en 4 fois sous réserve d’éligibilité" style="width:100%;display:flex;align-items:center;justify-content:center;gap:10px;padding:15px 14px;background:#fff;color:#003087;font-weight:800;font-size:15px;border:0;border-radius:10px;cursor:pointer"><img src="https://www.paypalobjects.com/webstatic/icon/pp258.png" alt="PayPal" style="height:20px">PayPal 4x*</button>' : '') + '</div><div class="ac-payment-note" style="max-width:520px;margin:7px auto 0;color:#0A0B09;font-size:11px;line-height:1.25;text-align:center">Paiement en EUR. *3x Klarna et 4x PayPal sous réserve d’éligibilité.</div><div role="alert" aria-live="polite" style="display:none;max-width:520px;margin:8px auto 0;color:#0A0B09;font-size:13px;font-weight:700;text-align:center"></div>';
+    var whopEnabled = isWhopEnabled();
+    var firstButton = whopEnabled
+      ? '<button type="button" class="ac-klarna-btn ac-whop-btn" aria-label="Payer par carte bancaire ou en plusieurs fois sous réserve d’éligibilité" style="width:100%;display:flex;align-items:center;justify-content:center;gap:10px;padding:15px 14px;background:#0A0B09;color:#fff;font-weight:800;font-size:15px;border:0;border-radius:10px;cursor:pointer">Carte / plusieurs fois*</button>'
+      : '<button type="button" class="ac-klarna-btn" aria-label="Payer avec Klarna en 3 fois sous réserve d’éligibilité" style="width:100%;display:flex;align-items:center;justify-content:center;gap:10px;padding:15px 14px;background:#0A0B09;color:#fff;font-weight:800;font-size:15px;border:0;border-radius:10px;cursor:pointer"><img src="https://x.klarnacdn.net/payment-method/assets/badges/generic/klarna.svg" alt="Klarna" style="height:22px">Klarna 3x*</button>';
+    var paymentNote = whopEnabled
+      ? WHOP_PAYMENT_NOTE
+      : 'Paiement en EUR. *3x Klarna et 4x PayPal sous réserve d’éligibilité.';
+    wrap.innerHTML = '<div class="ac-payment-grid" style="width:100%;max-width:520px;margin:0 auto;display:grid;grid-template-columns:' + (paypalAvailable ? '1fr 1fr' : '1fr') + ';gap:10px">' + firstButton + (paypalAvailable ? '<button type="button" class="ac-paypal-btn" aria-label="Payer avec PayPal en 4 fois sous réserve d’éligibilité" style="width:100%;display:flex;align-items:center;justify-content:center;gap:10px;padding:15px 14px;background:#fff;color:#003087;font-weight:800;font-size:15px;border:0;border-radius:10px;cursor:pointer"><img src="https://www.paypalobjects.com/webstatic/icon/pp258.png" alt="PayPal" style="height:20px">PayPal 4x*</button>' : '') + '</div><div class="ac-payment-note" style="max-width:520px;margin:7px auto 0;color:#0A0B09;font-size:11px;line-height:1.25;text-align:center">' + paymentNote + '</div><div role="alert" aria-live="polite" style="display:none;max-width:520px;margin:8px auto 0;color:#0A0B09;font-size:13px;font-weight:700;text-align:center"></div>';
+    if (whopEnabled) hideNativeCardCheckout();
     document.body.appendChild(wrap);
 
     function reserveCheckoutBarSpace() {
@@ -771,14 +926,15 @@
     var klarnaButton = wrap.querySelector('.ac-klarna-btn');
     var paypalButton = wrap.querySelector('.ac-paypal-btn');
     var errorBox = wrap.querySelector('[role="alert"]');
+    var cardRail = whopEnabled ? WHOP_RAIL : KLARNA_RAIL;
     window.klarnaGo = function () {
-      return openKlarnaCheckout(klarnaButton, errorBox);
+      return openKlarnaCheckout(klarnaButton, errorBox, cardRail);
     };
     window.paypalGo = function () {
       return openPayPalCheckout(paypalButton, errorBox);
     };
     klarnaButton.addEventListener('click', function () {
-      return openKlarnaCheckout(klarnaButton, errorBox);
+      return openKlarnaCheckout(klarnaButton, errorBox, cardRail);
     });
     if (paypalButton) paypalButton.addEventListener('click', function () {
       return openPayPalCheckout(paypalButton, errorBox);

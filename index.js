@@ -24,6 +24,7 @@ const {
   buildIdempotencyKey,
   validateCustomerEmail,
 } = require('./checkout-runtime');
+const whop = require('./whop');
 const {
   EBOOKS,
   buildEbookLink,
@@ -115,6 +116,8 @@ app.use(cors({
 // Webhook Stripe doit recevoir le body brut
 app.use('/webhook', express.raw({ type: 'application/json' }));
 app.use('/webhook-klarna', express.raw({ type: 'application/json' }));
+// Webhook Whop (Standard Webhooks) : signature calculée sur le corps brut.
+app.use('/webhook-whop', express.raw({ type: '*/*' }));
 
 function timingSafeStringEqual(left, right) {
   const leftBuffer = Buffer.from(String(left || ''));
@@ -319,6 +322,8 @@ function findPriceId(productName, amount) {
 
 // Route principale
 async function createCheckoutSession(req, res) {
+  // WHOP_ENABLED : toute la carte passe par Whop (plus de session Stripe AE créée ici).
+  if (whop.isWhopEnabled()) return createWhopCheckout(req, res);
   try {
     const { successUrl, cancelUrl, customerEmail } = req.body;
     // On utilise price_data (pas les Price IDs catalogue) pour que Stripe
@@ -385,6 +390,8 @@ app.post(['/checkout', '/create-checkout-session'], checkoutRateLimit, createChe
 
 // Route Klarna - Utilise Stripe FR
 async function createKlarnaSession(req, res) {
+  // WHOP_ENABLED : l'ancien bouton « Klarna 3x » (script en cache) bascule sur Whop.
+  if (whop.isWhopEnabled()) return createWhopCheckout(req, res);
   if (!stripeFR) {
     console.error('❌ STRIPE_SECRET_KEY_FR non configuré !');
     return res.status(500).json({ error: 'Configuration Stripe FR manquante. Contacte le support.' });
@@ -451,6 +458,81 @@ async function createKlarnaSession(req, res) {
 }
 app.post(['/checkout-klarna', '/create-klarna-session'], checkoutRateLimit, createKlarnaSession);
 
+// ---------------------------------------------------------------------------
+// Whop : carte bancaire et paiement en plusieurs fois (WHOP_ENABLED=true)
+// ---------------------------------------------------------------------------
+const WHOP_PENDING_ORDER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const WHOP_CHECKOUT_REUSE_TTL_MS = 20 * 60 * 1000;
+
+function whopPendingOrderKey(ref) {
+  return `whop_order:${String(ref || '').trim()}`;
+}
+
+function whopPaidOrderKey(ref) {
+  return `whop_paid:${String(ref || '').trim()}`;
+}
+
+async function createWhopCheckout(req, res, options = {}) {
+  if (!whop.isWhopEnabled()) {
+    return res.status(503).json({ error: 'Paiement par carte indisponible pour le moment.' });
+  }
+  try {
+    const { successUrl, cancelUrl, customerEmail } = req.body;
+    // Même validation que /checkout-klarna et /checkout-paypal : catalogue, quantités,
+    // DEFAULT_PROMOTION_RULES, cohérence avec le total affiché par Webflow.
+    const cart = buildLineItems(req.body, false);
+    const email = validateCustomerEmail(customerEmail);
+    const urls = buildCheckoutUrls(successUrl, cancelUrl);
+    if (cart.totalCents < 100) {
+      return res.status(400).json({ error: 'Montant trop faible pour un paiement par carte (minimum 1 €).' });
+    }
+    const store = options.store || getDefaultFulfillmentStore();
+    // Double clic / retour arrière : on réutilise le même checkout pendant 20 min.
+    const idempotencyKey = buildIdempotencyKey(req, cart, email);
+    const reuseKey = `whop_checkout_attempt:${idempotencyKey}`;
+    const existing = typeof store.getJson === 'function' ? await store.getJson({ key: reuseKey }) : null;
+    if (existing && existing.url && existing.ref) {
+      return res.json({ url: existing.url, ref: existing.ref, provider: 'whop' });
+    }
+    const ref = whop.newWhopRef();
+    const leadRef = validLeadRef(req.body.lead_ref);
+    const created = await whop.createWhopCheckoutConfiguration({
+      cart,
+      customerEmail: email,
+      ref,
+      leadRef,
+      redirectUrl: whop.buildWhopRedirectUrl(urls.successUrl, ref),
+    }, options.whop || {});
+    try {
+      await store.setJson({
+        key: whopPendingOrderKey(ref),
+        value: {
+          ...buildPendingPayPalOrder(cart, email),
+          checkoutId: created.id,
+          ref,
+          lead_ref: leadRef,
+          totalCents: cart.totalCents,
+          promotionCode: cart.promotionCode || null,
+        },
+        ttlMs: WHOP_PENDING_ORDER_TTL_MS,
+      });
+      await store.setJson({ key: reuseKey, value: { url: created.purchase_url, ref }, ttlMs: WHOP_CHECKOUT_REUSE_TTL_MS });
+    } catch (storeError) {
+      // Sans la commande en attente, on ne saurait pas livrer proprement : on retire le checkout.
+      await whop.deleteWhopCheckoutConfiguration(created.id, options.whop || {}).catch(() => {});
+      throw storeError;
+    }
+    return res.json({ url: created.purchase_url, ref, provider: 'whop' });
+  } catch (error) {
+    console.error('Erreur Whop checkout:', error.message || error);
+    const clientError = error instanceof CheckoutValidationError || error instanceof CheckoutRequestError;
+    return res.status(clientError ? 400 : 500).json({
+      error: clientError ? error.message : 'Impossible de lancer le paiement. Réessaie dans un instant ou utilise PayPal.',
+    });
+  }
+}
+app.post(['/checkout-whop', '/create-whop-checkout'], checkoutRateLimit, (req, res) => createWhopCheckout(req, res));
+
 function getPublicBaseUrl(req) {
   const configured = String(process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
   if (configured) return configured;
@@ -509,8 +591,21 @@ async function getPendingPayPalOrder(orderId, options = {}) {
   return store.getJson({ key: paypalPendingOrderKey(orderId) });
 }
 
+function checkoutConfig() {
+  const whopEnabled = whop.isWhopEnabled();
+  return {
+    enabled: isPayPalCheckoutEnabled(),
+    paypal: isPayPalCheckoutEnabled(),
+    whop: whopEnabled,
+    // Masque le paiement carte natif Webflow (Stripe) sur /checkout quand Whop est actif.
+    hideNativeCheckout: whopEnabled && String(process.env.WHOP_HIDE_WEBFLOW_CARD || 'true').toLowerCase() !== 'false',
+  };
+}
 app.get('/paypal/config', (req, res) => {
-  res.json({ enabled: isPayPalCheckoutEnabled() });
+  res.json(checkoutConfig());
+});
+app.get('/checkout/config', (req, res) => {
+  res.json(checkoutConfig());
 });
 
 app.post(['/checkout-paypal', '/create-paypal-order'], checkoutRateLimit, async (req, res) => {
@@ -921,16 +1016,32 @@ async function notifyApexLabsCoachingBuyer(customerEmail, products, options = {}
 }
 
 // Fonction pour envoyer une notification à Achzod pour chaque commande Klarna
+// Heure de la notif vendeur : affichée à l'heure de Dubaï (Ach y vit), pas Paris/UTC.
+// SELLER_NOTIFICATION_TZ permet de changer de fuseau sans redéploiement de code.
+function formatSellerNotificationDate(date = new Date(), timeZone = process.env.SELLER_NOTIFICATION_TZ || 'Asia/Dubai') {
+  const label = timeZone === 'Asia/Dubai' ? 'heure de Dubaï' : timeZone;
+  try {
+    return `${date.toLocaleString('fr-FR', { timeZone })} (${label})`;
+  } catch (_error) {
+    return `${date.toLocaleString('fr-FR', { timeZone: 'Asia/Dubai' })} (heure de Dubaï)`;
+  }
+}
+
 async function sendOrderNotification(customerEmail, customerName, products, totalAmount, paymentMethod, notificationId) {
   const safeCustomerEmail = escapeHtml(customerEmail);
   const safeCustomerName = escapeHtml(customerName || 'Non renseigné');
   const safeProducts = products.map(escapeHtml);
   const safeTotalAmount = escapeHtml(totalAmount);
   const safePaymentMethod = escapeHtml(paymentMethod || 'Klarna/Stripe');
-  const paymentDashboardUrl = /paypal/i.test(String(paymentMethod || ''))
+  const isWhopPayment = /whop/i.test(String(paymentMethod || ''));
+  const paymentDashboardUrl = isWhopPayment
+    ? 'https://whop.com/dashboard'
+    : /paypal/i.test(String(paymentMethod || ''))
     ? 'https://www.paypal.com/activity'
     : 'https://dashboard.stripe.com/payments';
-  const paymentDashboardLabel = /paypal/i.test(String(paymentMethod || ''))
+  const paymentDashboardLabel = isWhopPayment
+    ? 'Voir dans Whop'
+    : /paypal/i.test(String(paymentMethod || ''))
     ? 'Voir dans PayPal'
     : 'Voir dans Stripe';
   
@@ -965,7 +1076,7 @@ async function sendOrderNotification(customerEmail, customerName, products, tota
       </tr>
       <tr>
         <td style="padding: 8px 0; color: #888;">Date</td>
-        <td style="padding: 8px 0; color: #fff;">${new Date().toLocaleString('fr-FR', { timeZone: 'Europe/Paris' })}</td>
+        <td style="padding: 8px 0; color: #fff;">${formatSellerNotificationDate(new Date())}</td>
       </tr>
     </table>
     
@@ -1462,6 +1573,210 @@ async function fulfillCapturedPayPalOrder(order, options = {}) {
   };
 }
 
+/**
+ * Livraison d'un paiement Whop réglé : même traitement que Stripe/Klarna/PayPal
+ * (notification vendeur, email client + ebooks, sync Apex, SendPulse, attribution
+ * orientation), avec les mêmes garanties « au plus une fois » via le store Redis.
+ * Identité d'idempotence : whop_payment:<pay_…>.
+ */
+async function fulfillWhopPayment(payment, options = {}) {
+  if (!payment || payment.status !== 'paid') return { pending: true, status: payment?.status || null };
+  const meta = payment.metadata || {};
+  const ref = String(meta.ref || '');
+  const store = options.store || getDefaultFulfillmentStore();
+  const pendingOrder = whop.isWhopRef(ref) && typeof store.getJson === 'function'
+    ? await store.getJson({ key: whopPendingOrderKey(ref) })
+    : null;
+  if (!pendingOrder && meta.source !== 'achzodcoaching_webflow') {
+    // Paiement Whop qui ne vient pas d'un checkout créé par ce serveur (Apex, lien direct…).
+    return { ignored: true, reason: 'not_webflow_checkout' };
+  }
+  const identity = `whop_payment:${payment.id}`;
+  const sendAdmin = options.sendOrderNotification || sendOrderNotification;
+  const sendCustomer = options.sendCustomerOrderEmail || sendCustomerOrderEmail;
+  const notifyApex = options.notifyApexLabsCoachingBuyer || notifyApexLabsCoachingBuyer;
+  const now = options.now || (() => new Date());
+
+  const customerEmail = String(
+    pendingOrder?.customerEmail || meta.customer_email || payment.customer_email || payment.user?.email || '',
+  ).trim().toLowerCase();
+  if (!customerEmail) throw new Error('Email client absent sur un paiement Whop réglé');
+  const customerName = String(payment.user?.name || payment.billing_address?.name || '').trim();
+  const productNames = whop.whopProductNames(payment, pendingOrder);
+  if (!productNames.length) throw new Error('Produits absents sur un paiement Whop réglé');
+  const totalCents = whop.whopPaymentEurCents(payment) ?? Number(pendingOrder?.totalCents || meta.cart_total_cents || 0);
+  const totalAmount = totalCents ? (totalCents / 100).toFixed(2) : '0.00';
+  const methodType = typeof payment.payment_method_type === 'string' ? payment.payment_method_type : '';
+  const paymentMethod = methodType ? `Whop (${methodType})` : 'Whop';
+  const ebooks = productNames
+    .map((name) => findEbookLink(name.replace(/ x\d+$/, ''), { customerEmail, orderId: identity }))
+    .filter(Boolean);
+
+  if (whop.isWhopRef(ref) && typeof store.setJson === 'function') {
+    // Lu par /order-data et /download-links (page /order-confirmation).
+    await store.setJson({
+      key: whopPaidOrderKey(ref),
+      value: {
+        paymentId: payment.id,
+        checkoutId: payment.checkout_configuration_id || pendingOrder?.checkoutId || null,
+        customerEmail,
+        customerName,
+        productNames,
+        totalCents,
+        paymentMethod: methodType || 'whop',
+        paidAt: payment.paid_at || new Date().toISOString(),
+      },
+      ttlMs: WHOP_PENDING_ORDER_TTL_MS,
+    }).catch((error) => console.error('Whop: enregistrement commande payée impossible:', error.message));
+  }
+
+  (options.queueBuyerToMyEmails || queueBuyerToMyEmails)({
+    email: customerEmail,
+    name: customerName,
+    productNames,
+    channel: 'whop',
+  });
+
+  await rememberPaidReferral(store, {lead_ref: pendingOrder?.lead_ref || meta.orientation_lead_ref,
+    order_id: payment.id, provider: 'whop', paid: true, coaching: productNames.some(isCoachingProduct),
+    customer_email: customerEmail, amount_cents: totalCents, paid_at: payment.paid_at || new Date().toISOString()});
+
+  const adminResult = await deliverClaimedSideEffect({
+    store,
+    identity,
+    effect: 'admin_notification',
+    send: () => sendAdmin(customerEmail, customerName, productNames, totalAmount, paymentMethod, identity),
+    failureMessage: 'Notification vendeur Whop non envoyée',
+    now,
+  });
+  const customerResult = await deliverClaimedSideEffect({
+    store,
+    identity,
+    effect: 'customer_email',
+    send: () => sendCustomer(customerEmail, customerName, productNames, ebooks, totalAmount),
+    failureMessage: 'Confirmation client Whop non envoyée',
+    now,
+  });
+  const apexLabsCoachingSync = await deliverClaimedSideEffect({
+    store,
+    identity,
+    effect: 'apexlabs_coaching_exclusion',
+    send: () => notifyApex(customerEmail, productNames, { source: 'achzodcoaching_whop' }),
+    failureMessage: 'Sync exclusion coaching APEXLABS non effectuee',
+    now,
+  });
+  return {
+    delivered: Boolean(adminResult.delivered && customerResult.delivered),
+    adminNotification: adminResult,
+    customerEmail: customerResult,
+    apexLabsCoachingSync,
+  };
+}
+
+async function notifyWhopIncident(subject, lines) {
+  try {
+    await sendMailWithTimeout({
+      from: process.env.EMAIL_USER || 'achzodyt@gmail.com',
+      to: process.env.ADMIN_EMAIL || 'coaching@achzodcoaching.com',
+      subject,
+      text: lines.filter(Boolean).join('\n'),
+    });
+  } catch (error) {
+    console.error('Whop: alerte admin non envoyée:', error.message);
+  }
+}
+
+/**
+ * POST /webhook-whop : signature Standard Webhooks (WHOP_WEBHOOK_SECRET), réponse
+ * 200 immédiate (Whop exige < 5 s), traitement ensuite. Un webhook-id déjà vu est
+ * ignoré (claim Redis) ; les effets de bord restent « au plus une fois » par paiement.
+ */
+function createWhopWebhookHandler(options = {}) {
+  return async (req, res) => {
+    const secret = options.secret ?? whop.readWhopConfig().webhookSecret;
+    let event;
+    try {
+      event = whop.verifyWhopWebhook(req.body, req.headers, secret, options.verify || {});
+    } catch (error) {
+      console.error('Webhook Whop invalide:', error.message);
+      return res.status(400).send('Webhook Error');
+    }
+    const store = options.store || getDefaultFulfillmentStore();
+    let claim;
+    try {
+      claim = await store.claim({ key: `whop_event:${event.id}`, owner: randomUUID(), nowMs: Date.now() });
+    } catch (error) {
+      // Sans journal d'idempotence, on laisse Whop renvoyer l'événement plus tard.
+      console.error('Webhook Whop: store indisponible:', error.message);
+      return res.status(503).json({ received: false });
+    }
+    if (claim.status !== 'acquired') return res.json({ received: true, duplicate: true });
+    res.json({ received: true });
+
+    const work = (async () => {
+      try {
+        let result = { ignored: true };
+        if (event.type === 'payment.succeeded') {
+          result = await fulfillWhopPayment(event.data, { ...(options.fulfillment || {}), store });
+        } else if (event.type === 'refund.created' || event.type === 'refund.updated') {
+          const refund = event.data || {};
+          console.info(JSON.stringify({ component: 'whop_webhook', event: event.type, refund: refund.id, payment: refund.payment?.id || refund.payment_id, status: refund.status }));
+        } else if (event.type === 'dispute.created' || event.type === 'dispute.updated') {
+          const dispute = event.data || {};
+          if (event.type === 'dispute.created' || dispute.status === 'lost') {
+            await notifyWhopIncident(`Litige Whop ${dispute.status || ''} (coaching) : paiement ${dispute.payment?.id || ''}`, [
+              `Litige ${dispute.id} (${dispute.status}${dispute.reason ? `, motif ${dispute.reason}` : ''}).`,
+              `Client : ${dispute.buyer?.email || 'inconnu'}. Montant : ${dispute.amount ?? '?'} ${String(dispute.currency || '').toUpperCase()}.`,
+              dispute.evidence_due_at ? `Preuves à fournir avant le ${dispute.evidence_due_at} dans le tableau de bord Whop.` : '',
+            ]);
+          }
+        }
+        console.info(JSON.stringify({ component: 'whop_webhook', event: 'processed', type: event.type, id: event.id, delivered: result?.delivered ?? null }));
+        return result;
+      } catch (error) {
+        console.error(JSON.stringify({
+          component: 'whop_webhook',
+          event: 'delivery_error_acknowledged',
+          whopEventId: event.id,
+          whopEventType: event.type,
+          retrySuppressed: true,
+          error: error.message,
+        }));
+        return { delivered: false, error: error.message };
+      }
+    })();
+    if (options.onProcessed) work.then(options.onProcessed);
+  };
+}
+
+app.post('/webhook-whop', createWhopWebhookHandler());
+
+/**
+ * Page /order-confirmation (session_id=wr_…) : commande payée enregistrée par le
+ * webhook, sinon paiement relu chez Whop puis même livraison idempotente.
+ */
+async function resolveWhopOrderForConfirmation(ref, options = {}) {
+  const store = options.store || getDefaultFulfillmentStore();
+  const paid = await store.getJson({ key: whopPaidOrderKey(ref) });
+  if (paid) return { status: 'paid', order: paid };
+  const pending = await store.getJson({ key: whopPendingOrderKey(ref) });
+  if (!pending) return { status: 'unknown' };
+  const payment = await whop.findPaidWhopPayment({ checkoutId: pending.checkoutId, ref, since: pending.createdAt }, options.whop || {});
+  if (!payment) return { status: 'pending' };
+  await fulfillWhopPayment(payment, { ...(options.fulfillment || {}), store });
+  const order = await store.getJson({ key: whopPaidOrderKey(ref) });
+  return order ? { status: 'paid', order } : { status: 'pending' };
+}
+
+function whopConfirmationPayload(ref, order, req) {
+  const issuedAt = order.paidAt ? new Date(order.paidAt) : new Date();
+  const identity = `whop_payment:${order.paymentId}`;
+  const ebooks = order.productNames
+    .map((name) => findEbookLink(String(name).replace(/ x\d+$/, ''), { customerEmail: order.customerEmail, orderId: identity, req, now: issuedAt }))
+    .filter(Boolean);
+  return { ebooks, identity };
+}
+
 function paymentMethodLabelForReplay(account) {
   return account === 'fr' ? 'Klarna (replay)' : 'Stripe (replay)';
 }
@@ -1569,6 +1884,31 @@ app.get('/order-data', async (req, res) => {
       return res.status(400).json({ error: 'session_id requis' });
     }
 
+    if (whop.isWhopRef(session_id)) {
+      const resolved = await resolveWhopOrderForConfirmation(session_id);
+      if (resolved.status === 'unknown') return res.status(404).json({ error: 'Session non trouvée' });
+      if (resolved.status !== 'paid') return res.status(400).json({ error: 'Paiement non complété' });
+      const order = resolved.order;
+      const { ebooks, identity } = whopConfirmationPayload(session_id, order, req);
+      const count = order.productNames.length || 1;
+      return res.json({
+        success: true,
+        order: {
+          id: identity,
+          total: (order.totalCents / 100).toFixed(2),
+          currency: 'EUR',
+          customerEmail: order.customerEmail,
+          customerName: order.customerName,
+          items: order.productNames.map((name) => ({ name, price: Number((order.totalCents / 100 / count).toFixed(2)), quantity: 1 })),
+          paymentStatus: 'paid',
+          paymentMethod: order.paymentMethod || 'whop',
+        },
+        ebooks,
+        products: order.productNames,
+        found: ebooks.length > 0,
+      });
+    }
+
     // Essayer d'abord avec Stripe UAE
     let session, lineItems, stripe;
     try {
@@ -1673,6 +2013,14 @@ app.get('/download-links', async (req, res) => {
       return res.status(400).json({ error: 'session_id requis' });
     }
 
+    if (whop.isWhopRef(session_id)) {
+      const resolved = await resolveWhopOrderForConfirmation(session_id);
+      if (resolved.status === 'unknown') return res.status(404).json({ error: 'Session non trouvée' });
+      if (resolved.status !== 'paid') return res.status(400).json({ error: 'Paiement non complété' });
+      const { ebooks } = whopConfirmationPayload(session_id, resolved.order, req);
+      return res.json({ success: true, ebooks, products: resolved.order.productNames, found: ebooks.length > 0 });
+    }
+
     // Essayer d'abord avec Stripe UAE
     let session, lineItems, stripe;
     try {
@@ -1764,6 +2112,8 @@ function healthCheck(req, res) {
     downloadsFiles,
     promotionsFR: Object.values(promotionConfig).every((entry) => entry.fr),
     promotionsUAE: Object.values(promotionConfig).every((entry) => entry.uae),
+    // Contrôlé seulement quand Whop est activé (WHOP_ENABLED=true).
+    ...(whop.isWhopEnabled() ? { whop: whop.missingWhopConfig().length === 0 } : {}),
   };
   const green = Object.values(checks).every(Boolean);
   res.status(green ? 200 : 503).json({
@@ -1772,6 +2122,7 @@ function healthCheck(req, res) {
     checks,
     promotionConfig,
     downloads,
+    whop: whop.isWhopEnabled() ? { enabled: true, missing: whop.missingWhopConfig() } : { enabled: false },
     catalogProducts: PRODUCTS.length,
     ebookProducts: EBOOKS.length,
     starterRemoved: !PRODUCTS.some((product) => product.name.toLowerCase() === 'starter'),
@@ -2015,7 +2366,12 @@ module.exports = {
   app,
   buildEbookLink,
   createStripeWebhookHandler,
+  createWhopCheckout,
+  createWhopWebhookHandler,
   findEbookLink,
+  formatSellerNotificationDate,
+  fulfillWhopPayment,
+  resolveWhopOrderForConfirmation,
   fulfillCapturedPayPalOrder,
   fulfillPaidCheckout,
   fulfillPaidInvoice,

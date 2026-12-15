@@ -16,6 +16,7 @@ const { MemoryFulfillmentStore } = require('./fulfillment-store');
 const {
   createWhopCheckout,
   createWhopWebhookHandler,
+  formatSellerNotificationDate,
   fulfillWhopPayment,
   resolveWhopOrderForConfirmation,
 } = require('./index');
@@ -189,7 +190,15 @@ function fakeWhopFetch(calls) {
   assert.match(script, /var cardRail = whopEnabled \? WHOP_RAIL : KLARNA_RAIL;/);
   assert.match(script, /PAYPAL_API_URL = 'https:\/\/achzod-klarna-checkout\.onrender\.com\/checkout-paypal'/);
 
-  console.log('test-whop: OK (signature, checkout, livraison au plus une fois, confirmation, webhook, script)');
+  // 8. Notif vendeur « Vente Whop » : heure de Dubaï (11:36 UTC = 15:36 Dubaï), pas Paris/UTC.
+  const saleAt = new Date('2026-12-15T11:36:00Z');
+  assert.match(formatSellerNotificationDate(saleAt), /15:36:00 \(heure de Dubaï\)$/);
+  assert.doesNotMatch(formatSellerNotificationDate(saleAt), /1[12]:36/);
+  assert.match(formatSellerNotificationDate(saleAt, 'Europe/Paris'), /12:36:00 \(Europe\/Paris\)$/);
+  assert.match(formatSellerNotificationDate(saleAt, 'Pas/UnFuseau'), /15:36:00 \(heure de Dubaï\)$/);
+  assert.match(fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8'), /\$\{formatSellerNotificationDate\(new Date\(\)\)\}/);
+
+  console.log('test-whop: OK (signature, checkout, livraison au plus une fois, confirmation, webhook, script, heure Dubaï)');
   process.exit(0);
 })().catch((error) => {
   console.error(error);

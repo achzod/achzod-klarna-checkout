@@ -1016,6 +1016,17 @@ async function notifyApexLabsCoachingBuyer(customerEmail, products, options = {}
 }
 
 // Fonction pour envoyer une notification à Achzod pour chaque commande Klarna
+// Heure de la notif vendeur : affichée à l'heure de Dubaï (Ach y vit), pas Paris/UTC.
+// SELLER_NOTIFICATION_TZ permet de changer de fuseau sans redéploiement de code.
+function formatSellerNotificationDate(date = new Date(), timeZone = process.env.SELLER_NOTIFICATION_TZ || 'Asia/Dubai') {
+  const label = timeZone === 'Asia/Dubai' ? 'heure de Dubaï' : timeZone;
+  try {
+    return `${date.toLocaleString('fr-FR', { timeZone })} (${label})`;
+  } catch (_error) {
+    return `${date.toLocaleString('fr-FR', { timeZone: 'Asia/Dubai' })} (heure de Dubaï)`;
+  }
+}
+
 async function sendOrderNotification(customerEmail, customerName, products, totalAmount, paymentMethod, notificationId) {
   const safeCustomerEmail = escapeHtml(customerEmail);
   const safeCustomerName = escapeHtml(customerName || 'Non renseigné');
@@ -1065,7 +1076,7 @@ async function sendOrderNotification(customerEmail, customerName, products, tota
       </tr>
       <tr>
         <td style="padding: 8px 0; color: #888;">Date</td>
-        <td style="padding: 8px 0; color: #fff;">${new Date().toLocaleString('fr-FR', { timeZone: 'Europe/Paris' })}</td>
+        <td style="padding: 8px 0; color: #fff;">${formatSellerNotificationDate(new Date())}</td>
       </tr>
     </table>
     
@@ -2358,6 +2369,7 @@ module.exports = {
   createWhopCheckout,
   createWhopWebhookHandler,
   findEbookLink,
+  formatSellerNotificationDate,
   fulfillWhopPayment,
   resolveWhopOrderForConfirmation,
   fulfillCapturedPayPalOrder,

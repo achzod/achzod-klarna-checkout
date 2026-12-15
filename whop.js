@@ -189,7 +189,8 @@ function buildWhopCheckoutBody({ cart, customerEmail, ref, leadRef, redirectUrl 
     payment_method_configuration: {
       include_platform_defaults: true,
       disabled: config.disabledPaymentMethods,
-      ...(config.enabledPaymentMethods.length ? { enabled: config.enabledPaymentMethods } : {}),
+      // Whop exige un tableau `enabled` (vide = défauts plateforme + financement approuvé), vu en sandbox le 15/12/2026.
+      enabled: config.enabledPaymentMethods,
     },
   };
 }

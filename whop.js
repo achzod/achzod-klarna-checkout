@@ -67,6 +67,9 @@ function readWhopConfig(env = process.env) {
     // Prix du site = TTC. Sans cela, Whop ajoute la TVA par-dessus (compte en « exclusive » par défaut,
     // vu en sandbox le 15/12/2026 : 79,20 € facturés 95,03 €). WHOP_TAX_TYPE=account pour suivre le réglage du compte.
     taxType: whopTaxType(env.WHOP_TAX_TYPE),
+    // Adaptive pricing Whop coupé par défaut : l'acheteur voit et paie le prix du site en EUR
+    // (sinon Whop affiche p. ex. $10.84 « Converted from EUR » selon le pays). WHOP_ADAPTIVE_PRICING=true pour le rallumer.
+    adaptivePricing: ['1', 'true', 'yes', 'on'].includes(String(env.WHOP_ADAPTIVE_PRICING || '').trim().toLowerCase()),
   };
 }
 
@@ -216,6 +219,35 @@ async function createWhopCheckoutConfiguration(input, options = {}) {
   if (!created || !created.id || !created.purchase_url) {
     throw new WhopApiError('Réponse Whop sans id ou purchase_url', 0, created);
   }
+  await ensureEurOnlyVariant(created, { ...options, config });
+  return created;
+}
+
+/**
+ * POST /checkout_configurations n'accepte pas `adaptive_pricing_enabled` dans la variante en ligne
+ * (spec 2026-12-14) et Whop la crée avec `true`. On la coupe par PATCH /variants/{id}
+ * (permission plan:update). Vérifié en prod le 15/12/2026 : la config renvoie ensuite `false`.
+ * Échec = journalisé, le checkout reste utilisable (l'acheteur peut choisir « Pay in EUR »).
+ */
+async function ensureEurOnlyVariant(created, options = {}) {
+  const config = options.config || readWhopConfig();
+  const variant = created && created.variant;
+  if (config.adaptivePricing || !variant || !variant.id || variant.adaptive_pricing_enabled === false) return created;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      const updated = await whopRequest('PATCH', `/variants/${encodeURIComponent(variant.id)}`, {
+        ...options,
+        config,
+        body: { adaptive_pricing_enabled: false },
+      });
+      variant.adaptive_pricing_enabled = updated && typeof updated.adaptive_pricing_enabled === 'boolean'
+        ? updated.adaptive_pricing_enabled
+        : false;
+      return created;
+    } catch (error) {
+      console.error(`Whop adaptive pricing non coupé (variante ${variant.id}, essai ${attempt}) :`, error.message || error);
+    }
+  }
   return created;
 }
 
@@ -337,6 +369,7 @@ module.exports = {
   cartTitle,
   computeWhopSignature,
   createWhopCheckoutConfiguration,
+  ensureEurOnlyVariant,
   deleteWhopCheckoutConfiguration,
   findPaidWhopPayment,
   getWhopPayment,

@@ -44,7 +44,10 @@ function fakeWhopFetch(calls) {
   return async (url, init) => {
     calls.push({ url, method: init.method, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined });
     if (init.method === 'POST') {
-      return { ok: true, status: 200, text: async () => JSON.stringify({ id: 'ch_abc', purchase_url: 'https://whop.com/checkout/ch_abc' }) };
+      return { ok: true, status: 200, text: async () => JSON.stringify({ id: 'ch_abc', purchase_url: 'https://whop.com/checkout/ch_abc', variant: { id: 'plan_abc', currency: 'eur', adaptive_pricing_enabled: true } }) };
+    }
+    if (init.method === 'PATCH') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ id: 'plan_abc', currency: 'eur', adaptive_pricing_enabled: false }) };
     }
     return { ok: true, status: 200, text: async () => '' };
   };
@@ -102,13 +105,37 @@ function fakeWhopFetch(calls) {
   assert.equal(calls[0].headers['Api-Version-Date'], '2026-12-14');
   assert.equal(calls[0].body.variant.initial_price, 549);
   assert.equal(calls[0].body.redirect_url, `https://achzodcoaching.com/order-confirmation?session_id=${res1.body.ref}&provider=whop`);
+  // Adaptive pricing coupé juste après la création : prix affiché et payé en EUR.
+  assert.equal(calls[1].method, 'PATCH');
+  assert.equal(calls[1].url, 'https://api.whop.com/api/v1/variants/plan_abc');
+  assert.deepEqual(calls[1].body, { adaptive_pricing_enabled: false });
   const pending = await store.getJson({ key: `whop_order:${res1.body.ref}` });
   assert.equal(pending.checkoutId, 'ch_abc');
   assert.equal(pending.customerEmail, 'client@example.fr');
   const res2 = fakeRes();
   await createWhopCheckout(fakeReq(reqBody, { 'x-checkout-attempt': 'attempt_123456789' }), res2, { store, whop: whopOptions });
   assert.equal(res2.body.ref, res1.body.ref);
-  assert.equal(calls.length, 1, 'un double clic ne crée pas un second checkout');
+  assert.equal(calls.length, 2, 'un double clic ne crée pas un second checkout');
+
+  // 3 bis. Adaptive pricing : rien si déjà false ou WHOP_ADAPTIVE_PRICING=true ; échec PATCH = checkout gardé.
+  {
+    const c = [];
+    const okFetch = fakeWhopFetch(c);
+    const already = { id: 'ch_y', variant: { id: 'plan_y', adaptive_pricing_enabled: false } };
+    await whop.ensureEurOnlyVariant(already, { fetchImpl: okFetch });
+    assert.equal(c.length, 0);
+    const on = { id: 'ch_z', variant: { id: 'plan_z', adaptive_pricing_enabled: true } };
+    await whop.ensureEurOnlyVariant(on, { fetchImpl: okFetch, config: whop.readWhopConfig({ ...process.env, WHOP_ADAPTIVE_PRICING: 'true' }) });
+    assert.equal(c.length, 0);
+    assert.equal(whop.readWhopConfig({}).adaptivePricing, false);
+    let n = 0;
+    const failFetch = async () => { n += 1; return { ok: false, status: 500, text: async () => '{"error":{"message":"boom"}}' }; };
+    const origError = console.error; console.error = () => {};
+    const kept = await whop.ensureEurOnlyVariant({ id: 'ch_f', variant: { id: 'plan_f', adaptive_pricing_enabled: true } }, { fetchImpl: failFetch });
+    console.error = origError;
+    assert.equal(n, 2, 'un nouvel essai puis abandon');
+    assert.equal(kept.id, 'ch_f');
+  }
   const res3 = fakeRes();
   await createWhopCheckout(fakeReq({ ...reqBody, discountCode: 'FAQ50' }), res3, { store, whop: whopOptions });
   assert.equal(res3.statusCode, 400, 'FAQ50 ne s’applique pas à un coaching');

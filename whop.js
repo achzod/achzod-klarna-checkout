@@ -44,6 +44,12 @@ function list(value, fallback) {
   return String(value).split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
 }
 
+function whopTaxType(value) {
+  const v = String(value || 'inclusive').trim().toLowerCase();
+  if (v === 'account' || v === 'default') return null;
+  return ['inclusive', 'exclusive', 'unspecified'].includes(v) ? v : 'inclusive';
+}
+
 function readWhopConfig(env = process.env) {
   const environment = String(env.WHOP_ENV || 'production').trim().toLowerCase() === 'sandbox' ? 'sandbox' : 'production';
   const productId = String(env.WHOP_PRODUCT_ID || '').trim();
@@ -58,6 +64,9 @@ function readWhopConfig(env = process.env) {
     // PayPal reste sur son propre rail (/checkout-paypal) : désactivé dans le checkout Whop.
     disabledPaymentMethods: list(env.WHOP_DISABLED_PAYMENT_METHODS, ['paypal', 'paypal_express']),
     enabledPaymentMethods: list(env.WHOP_ENABLED_PAYMENT_METHODS, []),
+    // Prix du site = TTC. Sans cela, Whop ajoute la TVA par-dessus (compte en « exclusive » par défaut,
+    // vu en sandbox le 15/12/2026 : 79,20 € facturés 95,03 €). WHOP_TAX_TYPE=account pour suivre le réglage du compte.
+    taxType: whopTaxType(env.WHOP_TAX_TYPE),
   };
 }
 
@@ -172,6 +181,7 @@ function buildWhopCheckoutBody({ cart, customerEmail, ref, leadRef, redirectUrl 
       description: cart.items.map((item) => `${item.name} x${item.quantity}`).join(' | ').slice(0, 1000),
       visibility: 'hidden',
       unlimited_stock: true,
+      ...(config.taxType ? { override_tax_type: config.taxType } : {}),
     },
     metadata: sanitizeMetadata({
       ref,

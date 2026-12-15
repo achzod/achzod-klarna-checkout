@@ -242,3 +242,14 @@ function fakeWhopFetch(calls) {
   console.error(error);
   process.exit(1);
 });
+
+// PEPTIDES199 / PEPTIDES299 acceptés sur les formules éligibles, refusés ailleurs.
+{
+  const { buildLineItems: bli } = require('./checkout-security');
+  const pl8 = bli({ items: [{ name: 'Private Lab 8 semaines', quantity: 1 }], discountCode: 'PEPTIDES199' }, false);
+  assert.equal(pl8.totalCents, 79900 - 19900);
+  const el12 = bli({ items: [{ name: 'Elite 12 semaines', quantity: 1 }], discountCode: 'PEPTIDES299' }, false);
+  assert.equal(el12.promotionCode, 'PEPTIDES299');
+  assert.throws(() => bli({ items: [{ name: 'Private Lab 4 semaines', quantity: 1 }], discountCode: 'PEPTIDES199' }, false), /ne s’applique pas/);
+  console.log('ok PEPTIDES199/299');
+}

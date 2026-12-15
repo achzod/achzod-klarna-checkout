@@ -109,6 +109,11 @@ const DEFAULT_PROMOTION_RULES = Object.freeze({
   BARIS30: Object.freeze({ code: 'BARIS30', percentOff: 30, appliesTo: 'coaching', validUntil: '2026-12-06T23:59:59+01:00' }),
   // PEPTIDES399 : -399 € une fois par commande, comme dans Webflow (Selected products :
   // Essential 12, Elite 8/12, Private Lab 8/12), jusqu'au 30/01/2027 23:59 (Paris).
+  // PEPTIDES199 / PEPTIDES299 : prix de la formule Peptides Engine (Solo / Coached) déduit
+  // une fois par commande, mêmes formules que Webflow (Essential 12, Elite 8/12, Private Lab 8/12),
+  // sans date de fin.
+  PEPTIDES199: Object.freeze({ code: 'PEPTIDES199', amountOff: 19900, appliesTo: 'peptides399' }),
+  PEPTIDES299: Object.freeze({ code: 'PEPTIDES299', amountOff: 29900, appliesTo: 'peptides399' }),
   PEPTIDES399: Object.freeze({ code: 'PEPTIDES399', amountOff: 39900, appliesTo: 'peptides399', validUntil: '2027-01-30T23:59:59+01:00' }),
   // Black Friday 2026 : -30 % sur coachings et ebooks, jusqu'au dimanche 29/11 minuit (Paris).
   BF30: Object.freeze({ code: 'BF30', percentOff: 30, validUntil: '2026-11-29T22:59:59Z' }),
